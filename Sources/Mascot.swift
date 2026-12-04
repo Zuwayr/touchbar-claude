@@ -94,6 +94,7 @@ struct Scene {
     var color = 0                    // the session's colour (SessionColor index)
     var pinned = false               // locked on the main stage: shows a pin badge
     var nightcap = false             // working past midnight
+    var buttons: [BarButton] = []    // Allow / Deny, or Stop: drawn by the view, left of the buddies
 }
 
 // MARK: - Geometry & palette
@@ -750,7 +751,7 @@ enum Renderer {
 
         let buddyArea = compact ? 0 : buddiesWidth(scene.buddies.count)
         if !compact && !scene.roaming && !(scene.slideFrom > 0 && scene.t < slideTime) {
-            drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6 - buddyArea, bounds: bounds)
+            drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6 - buddyArea - BarButton.width(scene.buttons), bounds: bounds)
         }
         if !compact { drawBuddies(c, bounds: bounds, scene.buddies) }
         if !compact && scene.pinned { drawPinBadge(c, at: CGPoint(x: bounds.minX + 2, y: bounds.minY + 2)) }

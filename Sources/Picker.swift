@@ -89,7 +89,14 @@ enum TerminalTyper {
 
     /// AppleScript that finds the tab on `item 1 of argv`, does `action` there and returns "ok",
     /// or returns "missing". `action` sees the tab as `t` (and the session or terminal as `s`).
-    private static func script(_ bundle: String, _ action: String) -> String {
+    private static func script(_ bundle: String, _ action: String, bringForward: Bool = true) -> String {
+        if !bringForward {
+            // Just the action, leaving the window you're in where it is.
+            let focusing: Set<String> = ["select w", "tell t to select", "tell s to select", "select tab t", "focus s", "activate"]
+            return script(bundle, action).components(separatedBy: "\n")
+                .filter { !focusing.contains($0.trimmingCharacters(in: .whitespaces)) }
+                .joined(separator: "\n")
+        }
         switch bundle {
         case iterm:
             return """
@@ -186,6 +193,30 @@ enum TerminalTyper {
                 return done(failed.contains("-1743") ? "Allow it in Privacy settings → Automation" : "Couldn't type into that tab")
             }
             done(said.hasPrefix("missing") ? "Couldn't find that tab" : "Couldn't type into that tab")
+        }
+    }
+
+    /// Presses Esc in the tab on `tty`, as if you had: Claude Code stops what it's doing. Ghostty and
+    /// iTerm2 take the key without the window coming forward; Terminal has no way to send a key, so
+    /// its tab is brought forward and the key posted (that needs the Accessibility permission).
+    static func pressEscape(tty: String, in bundle: String, done: @escaping (_ error: String?) -> Void) {
+        func report(_ ok: Bool, _ said: String, _ failed: String) {
+            if ok { return done(nil) }
+            if !failed.isEmpty { NSLog("Touchbar Claude: osascript failed: %@", failed) }
+            if failed.contains("-1743") { return done("Allow it in Privacy settings → Automation") }
+            done(said.hasPrefix("missing") ? "Couldn't find that tab" : "Couldn't stop it from here")
+        }
+        switch bundle {
+        case ghostty:
+            run(script(bundle, "send key \"escape\" to s", bringForward: false), [tty], done: report)
+        case iterm:
+            run(script(bundle, "tell s to write text (character id 27) newline no", bringForward: false), [tty], done: report)
+        default:
+            guard KeyTyper.allowed else { KeyTyper.requestAccess(); return done("Allow Touchbar Claude in Privacy settings → Accessibility") }
+            run(script(bundle, "-- bring it forward, then press Esc"), [tty]) { ok, said, failed in
+                guard ok else { return report(ok, said, failed) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { KeyTyper.press(key: 53); done(nil) }
+            }
         }
     }
 
@@ -384,3 +415,66 @@ enum StretchPrompt {
     }
 }
 
+// MARK: - Buttons on the bar: Allow / Always / Deny for a permission question, Stop while working
+
+enum BarButton: Equatable {
+    case allow, always, deny, stop, confirmStop
+
+    var title: String {
+        switch self {
+        case .allow: return "Allow"
+        case .always: return "Always"
+        case .deny: return "Deny"
+        case .stop: return "Stop"
+        case .confirmStop: return "Stop?"
+        }
+    }
+    var width: CGFloat {
+        switch self {
+        case .allow: return 52
+        case .always: return 58
+        case .deny: return 48
+        case .stop, .confirmStop: return 50
+        }
+    }
+    var fill: CGColor {
+        switch self {
+        case .allow: return CGColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1)           // Claude orange
+        case .always: return CGColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 0.45)       // a softer orange
+        case .deny, .stop: return CGColor(gray: 1, alpha: 0.14)
+        case .confirmStop: return CGColor(srgbRed: 0.84, green: 0.26, blue: 0.24, alpha: 1)    // red: tap again to stop
+        }
+    }
+
+    static let gap: CGFloat = 4
+
+    /// Width of a row of buttons, with the gap before the text.
+    static func width(_ buttons: [BarButton]) -> CGFloat {
+        buttons.isEmpty ? 0 : buttons.reduce(0) { $0 + $1.width } + gap * CGFloat(buttons.count - 1) + 8
+    }
+
+    /// Where each button goes: right-aligned, `rightInset` in from the right edge (room for buddies).
+    static func layout(_ buttons: [BarButton], in bounds: CGRect, rightInset: CGFloat) -> [(button: BarButton, rect: CGRect)] {
+        var x = bounds.maxX - 6 - rightInset - (width(buttons) - 8)
+        return buttons.map { b in
+            defer { x += b.width + gap }
+            return (b, CGRect(x: x, y: bounds.minY + 3, width: b.width, height: bounds.height - 6))
+        }
+    }
+
+    static func draw(_ c: CGContext, _ laid: [(button: BarButton, rect: CGRect)]) {
+        for (b, r) in laid {
+            c.setFillColor(b.fill)
+            c.addPath(CGPath(roundedRect: r, cornerWidth: 5, cornerHeight: 5, transform: nil))
+            c.fillPath()
+            let a = NSAttributedString(string: b.title, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
+            let s = a.size()
+            a.draw(at: NSPoint(x: r.midX - s.width / 2, y: r.midY - s.height / 2))
+        }
+    }
+
+    static func hit(_ x: CGFloat, in laid: [(button: BarButton, rect: CGRect)]) -> BarButton? {
+        laid.first { x >= $0.rect.minX - 2 && x < $0.rect.maxX + 2 }?.button
+    }
+}
