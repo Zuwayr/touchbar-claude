@@ -43,7 +43,10 @@ enum PrivateTouchBar {
 // MARK: - Status model (reads the files the Claude Code hook writes)
 
 final class StatusModel {
-    struct Session { var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String }
+    struct Session {
+        var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String
+        var running = false        // the tool is still going (between its PreToolUse and PostToolUse)
+    }
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
     static let doneHold: Double = 60         // wave the flag this long, then go back to idle
@@ -134,6 +137,10 @@ final class StatusModel {
         detectInterrupts(now)
         cleanUp(now)
         live = sessions.filter { Self.hostApp(of: $0.id) != nil }
+        // Remember the terminal of the session you used last, so "Tap to start Claude" opens that one
+        // (with sessions in two terminals, not whichever happened to be checked last).
+        if let newest = live.max(by: { $0.updated < $1.updated }),
+           let b = Self.hostApp(of: newest.id)?.bundleIdentifier, TerminalTyper.canFocus(b) { Self.usualTerminal = b }
         events = Self.readEvents(for: sessions)
         let byeFile = Self.dir.deletingLastPathComponent().appendingPathComponent("events/_bye")
         if let text = try? String(contentsOf: byeFile, encoding: .utf8),
@@ -578,10 +585,12 @@ final class StatusModel {
         for f in files where !f.hasPrefix(".") {
             let url = dir.appendingPathComponent(f)
             guard let s = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", maxSplits: 4).map(String.init)
+            let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
             guard parts.count >= 4, let since = Double(parts[1]), let ws = Double(parts[2]), let up = Double(parts[3]) else { continue }
             if now - up > 12 * 3600 { try? fm.removeItem(at: url); continue }   // abandoned session (cleanUp takes the rest)
-            out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: parts.count > 4 ? parts[4] : ""))
+            let tool = parts.count > 4 && parts[4] != "-" ? parts[4] : ""
+            out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: tool,
+                               running: parts.count > 5 && parts[5] == "1"))
         }
         return out
     }
@@ -804,10 +813,7 @@ final class StatusModel {
     private static func hostApp(of sid: String) -> NSRunningApplication? {
         guard let claude = claudePid(of: sid) else { return nil }
         let lines = metaLines(sid)
-        if let app = guiApp(above: claude) {
-            if let b = app.bundleIdentifier, TerminalTyper.canFocus(b) { usualTerminal = b }
-            return app
-        }
+        if let app = guiApp(above: claude) { return app }
         guard lines.count > 2, !lines[2].isEmpty else { return nil }
         return NSRunningApplication.runningApplications(withBundleIdentifier: lines[2]).first
     }
@@ -912,7 +918,8 @@ final class StatusModel {
         s.nightcap = (0..<5).contains(hour) || CACurrentMediaTime() < nightcapPreview
         // A session just ended and nothing else is going on: wave it goodbye.
         let byeT = Date().timeIntervalSince1970 - byeAt
-        if s.mood == .idle, preview == nil, byeT >= 0, byeT < ReactionKind.bye.duration {
+        // Only once no session is left: with others still open the bar is about them.
+        if s.mood == .idle, preview == nil, live.isEmpty, byeT >= 0, byeT < ReactionKind.bye.duration {
             let r = Reaction(kind: .bye, t: byeT)
             s.reaction = r
             s.roaming = false
@@ -1006,7 +1013,8 @@ final class StatusModel {
             let w = working.sorted { ($0.id == mainId ? 1 : 0, $0.updated) > ($1.id == mainId ? 1 : 0, $1.updated) }
             var sub: String
             // A command that's been running a while: time for a coffee.
-            let longWait = !isPreview && w.first.map { ToolKind.of($0.tool) == .terminal && now - $0.updated > 30 } == true
+            // Only while the command is still going: after it finishes Claude may write for a while.
+            let longWait = !isPreview && w.first.map { $0.running && ToolKind.of($0.tool) == .terminal && now - $0.updated > 30 } == true
             if let s = w.first, !isPreview {
                 let what = longWait ? "Waiting on a long command" : Self.label(for: s.tool)
                 sub = "\(what) · \(Self.duration(now - s.workStart))"
@@ -1466,6 +1474,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             self?.showBar(); self?.setPage(.status)
         }
         model.tick()
+        // Keeping up with Claude never stops, even while nothing is drawn (screen locked, display
+        // asleep, bar hidden): "Needs you" sounds, pop-ups and stretch offers matter most when you're
+        // away. Drawing runs on its own timer, and only while someone can see the bar.
+        let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.timer == nil else { return }    // while drawing, each frame ticks
+            self.model.tick()
+        }
+        watch.tolerance = 0.3
+        RunLoop.main.add(watch, forMode: .common)
         if onlyWithClaude && !ClaudePresence.isRunning() {
             sleep()   // started at login with no Claude around: stay out of sight until one starts
         } else {
@@ -1832,9 +1849,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         switch sender.tag {
         case 0: DoNotDisturb.until = DoNotDisturb.forever
         case 24:
-            let cal = Calendar.current
-            let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date()))!
-            DoNotDisturb.until = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow)!.timeIntervalSince1970
+            // The next 9:00: tomorrow's, or this morning's when it's still before 9 (picked at 1 AM).
+            let cal = Calendar.current, now = Date()
+            let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: now)!
+            DoNotDisturb.until = (nine > now ? nine : cal.date(byAdding: .day, value: 1, to: nine)!).timeIntervalSince1970
         default: DoNotDisturb.until = Date().timeIntervalSince1970 + Double(sender.tag) * 3600
         }
     }

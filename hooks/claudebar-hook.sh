@@ -3,7 +3,8 @@
 # Usage (from Claude Code hooks): claudebar-hook.sh <state> [<event>]
 #   state: idle | working | waiting | done | end | interrupted (idle, but only if the session was working)
 #   event: the hook event's name. Passing it saves parsing it out of the input.
-# Writes ~/.claude/claudebar/sessions/<session_id> as: state since workStart updated tool
+# Writes ~/.claude/claudebar/sessions/<session_id> as: state since workStart updated tool running
+#   running: 1 between a tool's PreToolUse and its PostToolUse (the tool is still going), else 0.
 # Must stay silent on stdout (UserPromptSubmit output would be added to the prompt).
 #
 # This runs before and after every tool call, so it is kept cheap: each value is parsed out of the
@@ -25,10 +26,19 @@ f="$dir/$sid"
 meta="$base/meta"
 events="$base/events"
 
+# Sessions someone is sitting at; `claude -p` and SDK runs (sdk-*) get no hello or goodbye wave.
+interactive=1
+case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in cli|claude-vscode|claude-desktop) ;; *) interactive=0 ;; esac
+
 if [ "$state" = "end" ]; then
-  # Goodbye: the app waves when a session ends (not one of its own: the file is shared).
-  mkdir -p "$events" 2>/dev/null
-  printf 'bye %s\n' "$(date +%s)" > "$events/_bye.tmp" && mv -f "$events/_bye.tmp" "$events/_bye"
+  # Goodbye: the app waves when a session ends (not one of its own: the file is shared). Not for
+  # /clear or a resume, where the same conversation carries straight on with a hello.
+  case "$(field reason)" in clear|resume) ;; *)
+    if [ "$interactive" = 1 ]; then
+      mkdir -p "$events" 2>/dev/null
+      printf 'bye %s\n' "$(date +%s)" > "$events/_bye.tmp" && mv -f "$events/_bye.tmp" "$events/_bye"
+    fi ;;
+  esac
   rm -f "$f" "$meta/$sid" "$events/$sid" "$base/colors/$sid"
   exit 0
 fi
@@ -124,15 +134,17 @@ now=$(date +%s)
 kind=""
 case "$event" in
   SessionStart)
-    [ "$(field source)" = "compact" ] || kind=hello          # a new (or resumed) session waves hello
+    # A new (or resumed) session waves hello; not after compacting, and not for headless runs.
+    [ "$interactive" = 1 ] && [ "$(field source)" != "compact" ] && kind=hello
     ;;
   PostToolUseFailure)
     case "$(field is_interrupt)" in
       true|1) ;;                                             # pressing Esc is not a mistake
       *)
-        # You said no to a tool (or it wasn't allowed): a shrug, not a wince.
-        case "$(field error | tr 'A-Z' 'a-z' | head -c 400)" in
-          *"doesn't want to proceed"*|*"was rejected"*|*"permission"*"denied"*|*"denied"*"permission"*) kind=denied ;;
+        # You said no to a tool (or a permission rule did): a shrug, not a wince. Only Claude Code's own
+        # wording counts; a shell's "Permission denied" or a rejected git push is an ordinary failure.
+        case "$(field error | head -c 400 | sed 's/^[Ee]rror: *//')" in
+          "The user doesn't want to proceed"*|"Permission to use "*" has been denied"*) kind=denied ;;
           *) kind=oops ;;
         esac
         ;;
@@ -206,5 +218,7 @@ case "$state" in
     ;;
 esac
 
-printf '%s %s %s %s %s\n' "$state" "$since" "$work" "$now" "$shown" > "$f.tmp" && mv -f "$f.tmp" "$f"
+running=0
+[ "$event" = "PreToolUse" ] && running=1
+printf '%s %s %s %s %s %s\n' "$state" "$since" "$work" "$now" "${shown:--}" "$running" > "$f.tmp" && mv -f "$f.tmp" "$f"
 exit 0

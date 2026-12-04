@@ -752,6 +752,7 @@ enum Renderer {
         if !compact && !scene.roaming && !(scene.slideFrom > 0 && scene.t < slideTime) {
             drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6 - buddyArea, bounds: bounds)
         }
+        nightcap = false                           // the buddies never wear the big mascot's nightcap
         if !compact { drawBuddies(c, bounds: bounds, scene.buddies) }
         if !compact && scene.pinned { drawPinBadge(c, at: CGPoint(x: bounds.minX + 2, y: bounds.minY + 2)) }
 
@@ -762,6 +763,7 @@ enum Renderer {
         C.clay = SessionColor.cg(scene.color)
         nightcap = scene.nightcap
         drawStage(c, scene, compact: compact, roamSpan: roamSpan)
+        nightcap = false
         C.clay = SessionColor.cg(0)
         c.restoreGState()
         if !compact && scene.mood == .idle { mascotCentre = x0 + (idleX + G.body.midX) * s }

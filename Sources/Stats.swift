@@ -212,6 +212,13 @@ final class TodayStats {
             if let found = lineStart(after: mid), let ts = found.ts, ts < startISO { lo = mid } else { hi = mid }
         }
         guard lo > 0, let found = lineStart(after: lo) else { return 0 }
+        // The search assumes time only moves forward. A resumed or forked transcript can have older
+        // history copied in after newer lines; then a skip could miss part of today. Check a few
+        // points before the skip: if any of them is already today, read the whole file instead.
+        for k in 1...8 {
+            let probe = lo / 9 * UInt64(k)
+            if let p = lineStart(after: probe), p.start < found.start, let ts = p.ts, ts >= startISO { return 0 }
+        }
         return found.start
     }
 

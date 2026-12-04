@@ -230,6 +230,30 @@ enum TerminalTyper {
             return "ok"
         end run
         """
+        // Not running yet: launching it opens its usual first window, so use that one rather than
+        // opening a second next to it.
+        let launching = """
+        on run argv
+            tell application "Ghostty"
+                activate
+                repeat 50 times
+                    if (count of windows) > 0 then exit repeat
+                    delay 0.1
+                end repeat
+                set s to focused terminal of selected tab of front window
+                input text ("cd " & quoted form of (item 1 of argv) & " && " & (item 2 of argv)) to s
+                send key "enter" to s
+            end tell
+            return "ok"
+        end run
+        """
+        if NSRunningApplication.runningApplications(withBundleIdentifier: ghostty).isEmpty {
+            run(launching, [NSHomeDirectory(), command]) { ok, _, failed in
+                if !ok { NSLog("Touchbar Claude: couldn't start Claude in Ghostty: %@", failed) }
+                done(ok)
+            }
+            return
+        }
         run(script, [NSHomeDirectory(), command + "\n"]) { ok, _, failed in
             if !ok { NSLog("Touchbar Claude: couldn't start Claude in Ghostty: %@", failed) }
             done(ok)
