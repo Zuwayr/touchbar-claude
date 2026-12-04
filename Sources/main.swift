@@ -43,7 +43,10 @@ enum PrivateTouchBar {
 // MARK: - Status model (reads the files the Claude Code hook writes)
 
 final class StatusModel {
-    struct Session { var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String }
+    struct Session {
+        var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String
+        var running = false        // the tool is still going (between its PreToolUse and PostToolUse)
+    }
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
     static let doneHold: Double = 60         // wave the flag this long, then go back to idle
@@ -94,7 +97,10 @@ final class StatusModel {
     private var live: [Session] = []
     /// The latest reaction-worthy moment per session (from the hook's events folder), and the
     /// states and moments already heard, so each one plays its sound once.
-    private var events: [String: (kind: ReactionKind, at: Double)] = [:]
+    private var events: [String: (kind: ReactionKind, at: Double, count: Int)] = [:]
+    /// When a session last ended (the hook leaves a note), for the goodbye wave.
+    private var byeAt = 0.0
+    private var lastEventSeen = 0.0
     private var heardStates: [String: String]?
     private var heardEvents: [String: Double] = [:]
     /// Previews of the new animations, cleared when the preview ends.
@@ -123,11 +129,30 @@ final class StatusModel {
         let now = CACurrentMediaTime()
         if petStart != nil, now >= petEnd { endPet() }
         updateMoments(now)
-        guard now - lastPoll >= 0.4 else { return }
+        // Every 0.4 s, or every second while it dozes (waking up a moment later is fine).
+        guard now - lastPoll >= (napStart == nil ? 0.4 : 1.0) else { return }
         lastPoll = now
+        Self.metaCache = [:]                     // re-read each session's details once per poll
         sessions = Self.readSessions()
+        detectInterrupts(now)
+        cleanUp(now)
         live = sessions.filter { Self.hostApp(of: $0.id) != nil }
+        // Remember the terminal of the session you used last, so "Tap to start Claude" opens that one
+        // (with sessions in two terminals, not whichever happened to be checked last).
+        if let newest = live.max(by: { $0.updated < $1.updated }),
+           let b = Self.hostApp(of: newest.id)?.bundleIdentifier, TerminalTyper.canFocus(b) { Self.usualTerminal = b }
         events = Self.readEvents(for: sessions)
+        let byeFile = Self.dir.deletingLastPathComponent().appendingPathComponent("events/_bye")
+        if let text = try? String(contentsOf: byeFile, encoding: .utf8),
+           let at = text.split(separator: " ").dropFirst().first.flatMap({ Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) {
+            byeAt = at
+        }
+        // Something new happened (a hello, a bye, a reaction): wake up to show it.
+        let newest = max(byeAt, events.values.map(\.at).max() ?? 0)
+        if newest > lastEventSeen {
+            if lastEventSeen > 0 { wake() }
+            lastEventSeen = newest
+        }
         playSounds()
         followFocus()
         let couldJump = canJump
@@ -244,6 +269,7 @@ final class StatusModel {
     private func currentWarning() -> Warning? {
         // Context belongs to one session, so only warn while that session is still running.
         let (_, limits) = detailInfo()
+        latestLimits = liveSession != nil ? limits : nil
         guard let l = limits else { return nil }
         return Warning.from(l, context: liveSession != nil ? l.context : nil)
     }
@@ -272,7 +298,18 @@ final class StatusModel {
     func previewReaction(_ kind: ReactionKind) {
         startPreview(.working)
         previewReaction = (kind, CACurrentMediaTime())
-        (kind == .oops ? SoundFX.oops : SoundFX.win).play()
+        switch kind {
+        case .oops, .denied: SoundFX.oops.play()
+        case .hello, .bye: break
+        default: SoundFX.win.play()
+        }
+    }
+
+    /// Shows the nightcap for a while, whatever the time.
+    private var nightcapPreview = 0.0
+    func previewNightcap() {
+        startPreview(.idle)
+        nightcapPreview = CACurrentMediaTime() + 12
     }
 
     func previewBuddies() {
@@ -282,14 +319,14 @@ final class StatusModel {
 
     // MARK: Reactions and sounds
 
-    private static func readEvents(for sessions: [Session]) -> [String: (kind: ReactionKind, at: Double)] {
+    private static func readEvents(for sessions: [Session]) -> [String: (kind: ReactionKind, at: Double, count: Int)] {
         let dir = Self.dir.deletingLastPathComponent().appendingPathComponent("events")
-        var out: [String: (kind: ReactionKind, at: Double)] = [:]
+        var out: [String: (kind: ReactionKind, at: Double, count: Int)] = [:]
         for s in sessions {
             guard let text = try? String(contentsOf: dir.appendingPathComponent(s.id), encoding: .utf8) else { continue }
             let parts = text.split(whereSeparator: \.isWhitespace)
             guard parts.count >= 2, let kind = ReactionKind(rawValue: String(parts[0])), let at = Double(parts[1]) else { continue }
-            out[s.id] = (kind, at)
+            out[s.id] = (kind, at, parts.count > 2 ? Int(parts[2]) ?? 1 : 1)
         }
         return out
     }
@@ -298,7 +335,7 @@ final class StatusModel {
     private func reaction(of sid: String) -> Reaction? {
         guard let e = events[sid] else { return nil }
         let t = Date().timeIntervalSince1970 - e.at
-        return t >= 0 && t < e.kind.duration ? Reaction(kind: e.kind, t: t) : nil
+        return t >= 0 && t < e.kind.duration ? Reaction(kind: e.kind, t: t, count: e.count) : nil
     }
 
     /// One sound per poll at most, the most important first. Nothing plays for what was
@@ -312,9 +349,9 @@ final class StatusModel {
         guard let before = heardStates else { return }
         let changed = sessions.filter { before[$0.id] != $0.state }.map(\.state)
         let now = Date().timeIntervalSince1970
-        let kinds = fresh.values.filter { now - $0.at < 10 }.map(\.kind)
+        let kinds = fresh.values.filter { now - $0.at < 10 && $0.kind != .hello && $0.kind != .bye }.map(\.kind)
         if changed.contains("waiting") { SoundFX.needsYou.play() }
-        else if kinds.contains(.oops) { SoundFX.oops.play() }
+        else if kinds.contains(.oops) || kinds.contains(.denied) { SoundFX.oops.play() }
         else if changed.contains("done") { SoundFX.done.play() }
         else if !kinds.isEmpty { SoundFX.win.play() }
     }
@@ -548,10 +585,12 @@ final class StatusModel {
         for f in files where !f.hasPrefix(".") {
             let url = dir.appendingPathComponent(f)
             guard let s = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", maxSplits: 4).map(String.init)
+            let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
             guard parts.count >= 4, let since = Double(parts[1]), let ws = Double(parts[2]), let up = Double(parts[3]) else { continue }
-            if now - up > 12 * 3600 { try? fm.removeItem(at: url); continue }   // abandoned session
-            out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: parts.count > 4 ? parts[4] : ""))
+            if now - up > 12 * 3600 { try? fm.removeItem(at: url); continue }   // abandoned session (cleanUp takes the rest)
+            let tool = parts.count > 4 && parts[4] != "-" ? parts[4] : ""
+            out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: tool,
+                               running: parts.count > 5 && parts[5] == "1"))
         }
         return out
     }
@@ -578,6 +617,26 @@ final class StatusModel {
     // MARK: Details (shown when you tap the mascot)
 
     private let reader = TranscriptReader()
+    /// Transcripts are read on a background queue (a long one can take a moment the first time);
+    /// the bar uses the latest result meanwhile.
+    private let readerQueue = DispatchQueue(label: "touchbarclaude.transcripts", qos: .utility)
+    private var transcriptDetails: [String: SessionDetails] = [:]
+    private var reading: Set<String> = []
+
+    private func transcriptInfo(_ path: String) -> SessionDetails? {
+        if !reading.contains(path) {
+            reading.insert(path)
+            let reader = self.reader
+            readerQueue.async { [weak self] in
+                let d = reader.details(transcript: path)
+                DispatchQueue.main.async {
+                    self?.reading.remove(path)
+                    if let d { self?.transcriptDetails[path] = d }
+                }
+            }
+        }
+        return transcriptDetails[path]
+    }
     private var detailCache: (at: Double, sid: String?, details: SessionDetails?, limits: Limits?)?
 
     /// The session the bar is currently about: the one driving the mood, else the most recent.
@@ -601,7 +660,7 @@ final class StatusModel {
         if let sid {
             let meta = Self.dir.deletingLastPathComponent().appendingPathComponent("meta/\(sid)")
             if let lines = (try? String(contentsOf: meta, encoding: .utf8))?.components(separatedBy: "\n"), lines.count > 1 {
-                var info = reader.details(transcript: lines[0]) ?? SessionDetails()
+                var info = transcriptInfo(lines[0]) ?? SessionDetails()
                 // Lines 5-6 come from the hook; a session last seen by an older hook only has its folder.
                 info.project = lines.count > 5 ? lines[4] : (lines[1] as NSString).lastPathComponent
                 info.branch = lines.count > 5 ? lines[5] : ""
@@ -652,11 +711,12 @@ final class StatusModel {
               let pid = Self.claudePid(of: sid) else { return report("That session has ended") }
         // Only at the prompt: typing into a permission question could answer it.
         guard s.state == "idle" || s.state == "done" else { return report("Claude is busy · try when it's done") }
-        guard app.bundleIdentifier == "com.apple.Terminal", let tty = TerminalTyper.tty(of: pid) else {
-            return report("Switching only works in Terminal")
+        let bundle = app.bundleIdentifier ?? ""
+        guard TerminalTyper.canFocus(bundle), let tty = TerminalTyper.tty(of: pid) else {
+            return report("Switching works in Terminal, iTerm2 and Ghostty")
         }
         let line = "/\(choice.rawValue) \(option)"
-        TerminalTyper.type(line, tty: tty) { error in report(error ?? "Sent \(line)") }
+        TerminalTyper.type(line, tty: tty, in: bundle) { error in report(error ?? "Sent \(line)") }
     }
 
     /// The Claude process of a session, or nil if it has exited. It is the first pid recorded
@@ -667,9 +727,86 @@ final class StatusModel {
         return first.flatMap { kill($0, 0) == 0 ? $0 : nil }
     }
 
-    private static func metaLines(_ sid: String) -> [String] {
+    /// Each session's details file, read at most once per poll (it's asked for many times a poll).
+    fileprivate static var metaCache: [String: [String]] = [:]
+    static func metaLines(_ sid: String) -> [String] {
+        if let lines = metaCache[sid] { return lines }
         let meta = dir.deletingLastPathComponent().appendingPathComponent("meta/\(sid)")
-        return (try? String(contentsOf: meta, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+        let lines = (try? String(contentsOf: meta, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+        metaCache[sid] = lines
+        return lines
+    }
+
+    // MARK: Interrupts and clean-up
+
+    /// Sessions you stopped with Esc: Claude Code runs no Stop hook then, so the session would look
+    /// busy until it went stale. A session marked working that the hook hasn't heard from in a while
+    /// is checked: if the last thing in its transcript is the interruption notice, it's idle.
+    private var interruptChecked: [String: Double] = [:]
+    private var interrupted: Set<String> = []
+    private func detectInterrupts(_ now: Double) {
+        let wall = Date().timeIntervalSince1970
+        var still: Set<String> = []
+        for s in sessions where s.state == "working" && wall - s.updated > 4 {
+            if interrupted.contains(s.id) { still.insert(s.id); continue }
+            if let at = interruptChecked[s.id], now - at < 3 { continue }
+            interruptChecked[s.id] = now
+            let lines = Self.metaLines(s.id)
+            if let path = lines.first, !path.isEmpty, Self.endsInInterrupt(path) { still.insert(s.id) }
+        }
+        interrupted = still
+        interruptChecked = interruptChecked.filter { id, _ in sessions.contains { $0.id == id && $0.state == "working" } }
+        for i in sessions.indices where interrupted.contains(sessions[i].id) { sessions[i].state = "idle" }
+    }
+
+    /// Whether the last message in a transcript is "[Request interrupted by user...]". Only the end of
+    /// the file is read.
+    static func endsInInterrupt(_ path: String) -> Bool {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        let chunk: UInt64 = 64 * 1024
+        try? fh.seek(toOffset: size > chunk ? size - chunk : 0)
+        let data = fh.readDataToEndOfFile()
+        var lines = data.split(separator: UInt8(ascii: "\n"))
+        if size > chunk, !lines.isEmpty { lines.removeFirst() }        // cut off part-way
+        for line in lines.reversed() {
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let type = o["type"] as? String, type == "user" || type == "assistant" else { continue }
+            if (o["isSidechain"] as? Bool) == true { continue }
+            guard type == "user", let msg = o["message"] as? [String: Any] else { return false }
+            let parts = msg["content"] as? [[String: Any]] ?? []
+            let text = (msg["content"] as? String) ?? parts.compactMap { $0["text"] as? String }.first ?? ""
+            return text.hasPrefix("[Request interrupted by user")
+        }
+        return false
+    }
+
+    /// Every ten minutes, removes what sessions that are long gone left behind (a session that
+    /// crashed never runs its end hook): details, reactions, colours and status line snapshots.
+    private var lastCleanUp = 0.0
+    private func cleanUp(_ now: Double) {
+        guard now - lastCleanUp > 600 else { return }
+        lastCleanUp = now
+        let base = Self.dir.deletingLastPathComponent(), fm = FileManager.default
+        let known = Set(sessions.map(\.id)), cutoff = Date().addingTimeInterval(-12 * 3600)
+        for sub in ["meta", "events", "colors", "status"] {
+            let folder = base.appendingPathComponent(sub)
+            for f in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !f.hasPrefix(".") {
+                let sid = f.components(separatedBy: ".").first ?? f
+                let url = folder.appendingPathComponent(f)
+                guard !known.contains(sid),
+                      let modified = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+                      modified < cutoff else { continue }
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    /// The terminal app your sessions run in, so "Tap to start Claude" opens the same one.
+    static var usualTerminal: String {
+        get { UserDefaults.standard.string(forKey: "usualTerminal") ?? TerminalTyper.terminal }
+        set { if newValue != usualTerminal { UserDefaults.standard.set(newValue, forKey: "usualTerminal") } }
     }
 
     /// The app hosting a session, or nil if that session's process has exited.
@@ -691,6 +828,18 @@ final class StatusModel {
         guard now - lastStart >= 5 else { return }
         lastStart = now
 
+        // In Ghostty when that's where your sessions run (its shell is already a login shell).
+        if Self.usualTerminal == TerminalTyper.ghostty,
+           NSWorkspace.shared.urlForApplication(withBundleIdentifier: TerminalTyper.ghostty) != nil {
+            TerminalTyper.startInGhostty("claude" + Choice.launchFlags) { ok in if !ok { Self.startInTerminal() } }
+            return
+        }
+        Self.startInTerminal()
+    }
+
+    /// Opens a new Terminal window in the home folder and runs `claude`, from a .command file, so
+    /// macOS doesn't ask for Automation permission.
+    private static func startInTerminal() {
         let script = Self.dir.deletingLastPathComponent().appendingPathComponent("new-session.command")
         // Login + interactive shell so `claude` is on PATH; the window stays usable after it exits.
         let body = "#!/bin/zsh -il\ncd ~\nclear\nclaude\(Choice.launchFlags)\nexec /bin/zsh -il\n"
@@ -725,10 +874,58 @@ final class StatusModel {
         return info.kp_eproc.e_ppid
     }
 
+    // MARK: How often to draw
+
+    /// Frames a second the bar needs. Busy animations get a smooth rate; standing about, and above
+    /// all dozing, need far fewer, which is most of the battery saving.
+    var frameRate: Double {
+        if preview != nil || petStart != nil || moment != nil || stretchOffer != nil { return 30 }
+        if napStart != nil { return 8 }
+        let wall = Date().timeIntervalSince1970
+        if wall - byeAt < 3 || events.values.contains(where: { wall - $0.at < $0.kind.duration + 0.5 }) { return 30 }
+        if mood != .idle || !working.isEmpty || !waiting.isEmpty || !done.isEmpty { return 24 }
+        return roaming || clock < promptUntil ? 20 : 15
+    }
+
     // MARK: Text for the bar
+
+    /// With several sessions running, which one the big mascot is about: its project's name.
+    private var projectTag: String? {
+        guard live.count > 1, let id = mainId else { return nil }
+        let m = Self.metaLines(id)
+        let name = m.count > 4 && !m[4].isEmpty ? m[4] : (m.count > 1 ? (m[1] as NSString).lastPathComponent : "")
+        return name.isEmpty ? nil : name
+    }
+
+    /// The session's latest numbers (context used, cost so far), refreshed with the warning check.
+    private var latestLimits: Limits?
+
+    /// "Ready" line: what's worth knowing at a glance while Claude waits for you.
+    private func readyLine() -> String {
+        var parts: [String] = []
+        if let p = projectTag { parts.append(p) }
+        if let c = latestLimits?.context { parts.append("\(Int(c.rounded()))% context") }
+        if let cost = latestLimits?.cost, cost >= 0.01 { parts.append(String(format: "$%.2f", cost)) }
+        if parts.count == (projectTag == nil ? 0 : 1) { parts.append("Waiting for your prompt") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func tagged(_ text: String) -> String { projectTag.map { "\($0) · \(text)" } ?? text }
 
     func scene() -> Scene {
         var s = moodScene()
+        let hour = Calendar.current.component(.hour, from: Date())
+        s.nightcap = (0..<5).contains(hour) || CACurrentMediaTime() < nightcapPreview
+        // A session just ended and nothing else is going on: wave it goodbye.
+        let byeT = Date().timeIntervalSince1970 - byeAt
+        // Only once no session is left: with others still open the bar is about them.
+        if s.mood == .idle, preview == nil, live.isEmpty, byeT >= 0, byeT < ReactionKind.bye.duration {
+            let r = Reaction(kind: .bye, t: byeT)
+            s.reaction = r
+            s.roaming = false
+            s.slideFrom = 0
+            (s.title, s.subtitle) = Self.reactionText(r, tool: "")
+        }
         if !s.roaming { s.buddies = buddies() }
         if preview == nil {
             s.color = color(of: mainId)
@@ -793,45 +990,53 @@ final class StatusModel {
         let isPreview = preview != nil
         switch mood {
         case .idle:
-            if canJump { return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Waiting for your prompt") }
+            if canJump {
+                var s = Scene(mood: .idle, t: t, title: "Ready", subtitle: isPreview ? "Waiting for your prompt" : readyLine())
+                if !isPreview, let id = mainId, let r = reaction(of: id), r.kind == .hello {
+                    s.reaction = r
+                    (s.title, s.subtitle) = Self.reactionText(r, tool: "")
+                    if let p = projectTag ?? Self.metaLines(id).dropFirst(4).first, !p.isEmpty { s.subtitle = "New session · \(p)" }
+                }
+                return s
+            }
             let prompting = clock < promptUntil
             return Scene(mood: .idle, t: clock - (prompting ? promptStart : roamStart), title: "Ready",
                          subtitle: "Tap to start Claude", roaming: !prompting,
                          slideFrom: prompting ? slideFrom : 0)
         case .waiting:
             let n = waiting.count
-            return Scene(mood: .waiting, t: t, title: "Needs you",
-                         subtitle: n > 1 ? "\(n) sessions are asking for permission" : "Claude is asking for permission")
+            let ask = n > 1 ? "\(n) sessions need you" : "Claude is waiting on you"
+            return Scene(mood: .waiting, t: t, title: "Needs you", subtitle: isPreview || n > 1 ? ask : tagged(ask))
         case .working:
             let dots = String(repeating: ".", count: Int(t * 2.5) % 4)
             // The big mascot's own session first.
             let w = working.sorted { ($0.id == mainId ? 1 : 0, $0.updated) > ($1.id == mainId ? 1 : 0, $1.updated) }
             var sub: String
+            // A command that's been running a while: time for a coffee.
+            // Only while the command is still going: after it finishes Claude may write for a while.
+            let longWait = !isPreview && w.first.map { $0.running && ToolKind.of($0.tool) == .terminal && now - $0.updated > 30 } == true
             if let s = w.first, !isPreview {
-                sub = "\(Self.label(for: s.tool)) · \(Self.duration(now - s.workStart))"
+                let what = longWait ? "Waiting on a long command" : Self.label(for: s.tool)
+                sub = "\(what) · \(Self.duration(now - s.workStart))"
                 if w.count > 1 { sub += " · \(w.count) sessions" }
+                sub = tagged(sub)
             } else {
-                sub = "Editing files · \(Self.duration(t))"
+                sub = "\(Self.sampleLabel(previewTool ?? .build)) · \(Self.duration(t))"
             }
             // A new spinner verb every few seconds, starting somewhere different each prompt.
             let seed = Int(w.first?.workStart ?? 0) % SpinnerVerbs.all.count
             let verb = SpinnerVerbs.all[(seed + Int(t / 3.2) * 11) % SpinnerVerbs.all.count]  // 11 is coprime with the count, so every verb comes up
             var s = Scene(mood: .working, t: t, title: verb + dots, subtitle: sub)
-            s.tool = previewTool ?? (isPreview ? .build : ToolKind.of(w.first?.tool ?? ""))
+            s.tool = previewTool ?? (isPreview ? .build : longWait ? .coffee : ToolKind.of(w.first?.tool ?? ""))
             if let p = previewReaction {
                 let rt = CACurrentMediaTime() - p.start
                 if rt < p.kind.duration { s.reaction = Reaction(kind: p.kind, t: rt) }
             } else if !isPreview, let sid = w.first?.id {
                 s.reaction = reaction(of: sid)
             }
-            if let r = s.reaction {
-                switch r.kind {
-                case .commit: s.title = "Committed!"; s.subtitle = "Nice one"
-                case .tests: s.title = "Tests passed!"; s.subtitle = "All green"
-                case .oops:
-                    s.title = "Oops"
-                    s.subtitle = Self.failed(isPreview ? "Bash" : w.first?.tool ?? "") + " failed · Claude's on it"
-                }
+            if var r = s.reaction {
+                if isPreview && r.kind == .streak { r.count = 3; s.reaction = r }
+                (s.title, s.subtitle) = Self.reactionText(r, tool: isPreview ? "Bash" : w.first?.tool ?? "")
             }
             return s
         case .done:
@@ -839,6 +1044,7 @@ final class StatusModel {
             if let s = done.first(where: { $0.id == mainId }) ?? done.max(by: { $0.since < $1.since }), !isPreview, s.workStart > 0, s.since > s.workStart {
                 sub = "Finished in \(Self.duration(s.since - s.workStart))"
             }
+            if !isPreview { sub = tagged(sub) }
             return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
         }
     }
@@ -847,7 +1053,11 @@ final class StatusModel {
         switch tool {
         case "": return "Thinking"
         case "Bash", "BashOutput", "KillShell": return "Running a command"
-        case "Edit", "MultiEdit", "Write", "NotebookEdit": return "Editing files"
+        case "Edit", "MultiEdit", "NotebookEdit": return "Editing files"
+        case "Write": return "Writing a new file"
+        case "Bash.build": return "Building the project"
+        case "Compact": return "Compacting context"
+        case "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "EnterPlanMode", "ExitPlanMode": return "Planning"
         case "Read": return "Reading files"
         case "Grep", "Glob", "LS": return "Searching the code"
         case "WebFetch", "WebSearch": return "Browsing the web"
@@ -857,14 +1067,53 @@ final class StatusModel {
         }
     }
 
+    /// The status text for a costume, for previews.
+    static func sampleLabel(_ kind: ToolKind) -> String {
+        switch kind {
+        case .build: return "Editing files"
+        case .read: return "Reading files"
+        case .search: return "Searching the code"
+        case .terminal: return "Running a command"
+        case .think: return "Thinking"
+        case .subagent: return "Running a subagent"
+        case .web: return "Browsing the web"
+        case .write: return "Writing a new file"
+        case .plan: return "Planning"
+        case .mcp: return "Using a tool"
+        case .blocks: return "Building the project"
+        case .compact: return "Compacting context"
+        case .coffee: return "Waiting on a long command"
+        }
+    }
+
     /// What went wrong, for "… failed".
     static func failed(_ tool: String) -> String {
         switch ToolKind.of(tool) {
         case .terminal: return "A command"
         case .read: return "Reading a file"
         case .search: return "A search"
-        case .build: return tool.hasPrefix("mcp__") || tool.isEmpty ? "A tool" : "An edit"
-        case .think, .subagent: return "A step"
+        case .build: return tool.isEmpty ? "A tool" : "An edit"
+        case .mcp: return "A tool"
+        case .web: return "A web request"
+        case .write: return "Writing a file"
+        case .blocks: return "The build"
+        case .compact: return "Compacting"
+        case .coffee: return "A command"
+        case .think, .subagent, .plan: return "A step"
+        }
+    }
+
+    /// Title and subtitle for a reaction.
+    static func reactionText(_ r: Reaction, tool: String) -> (String, String) {
+        switch r.kind {
+        case .commit: return ("Committed!", "Nice one")
+        case .tests: return ("Tests passed!", "All green")
+        case .oops: return ("Oops", failed(tool) + " failed · Claude's on it")
+        case .push: return ("Pushed!", "Off it goes")
+        case .streak: return ("On a roll!", "\(r.count) commits in a row")
+        case .denied: return ("Okay, not that", "Claude will find another way")
+        case .hello: return ("Hello!", "New session")
+        case .bye: return ("Bye!", "Session ended")
         }
     }
 
@@ -889,6 +1138,28 @@ enum SpinnerVerbs {
     ]
 }
 
+// MARK: - Do not disturb (no sounds, and the bar doesn't pop up by itself)
+
+enum DoNotDisturb {
+    /// When it ends, as seconds since 1970 (`forever`: until turned off). 0: off.
+    static let forever: Double = 4_000_000_000     // the year 2096: plists can't hold infinity
+    static var until: Double {
+        get { UserDefaults.standard.double(forKey: "dndUntil") }
+        set { UserDefaults.standard.set(newValue, forKey: "dndUntil") }
+    }
+    static var on: Bool { until > Date().timeIntervalSince1970 }
+
+    /// For the menu: "Do not disturb · until 15:30".
+    static var menuTitle: String {
+        guard on else { return "Do not disturb" }
+        if until >= forever { return "Do not disturb · on" }
+        let f = DateFormatter()
+        f.dateStyle = Calendar.current.isDateInToday(Date(timeIntervalSince1970: until)) ? .none : .short
+        f.timeStyle = .short
+        return "Do not disturb · until \(f.string(from: Date(timeIntervalSince1970: until)))"
+    }
+}
+
 // MARK: - Sound effects (macOS system sounds, off until turned on in the menu)
 
 enum SoundFX {
@@ -901,7 +1172,7 @@ enum SoundFX {
     private static var playing: NSSound?        // keeps the sound alive until it finishes
 
     func play() {
-        guard Self.enabled else { return }
+        guard Self.enabled, !DoNotDisturb.on else { return }
         let (name, volume): (String, Float)
         switch self {
         case .needsYou: (name, volume) = ("Glass", 0.5)
@@ -1102,6 +1373,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     var timer: Timer?
     let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let stretchItem = NSMenuItem(title: "Cancel stretch timer", action: nil, keyEquivalent: "")
+    let dndItem = NSMenuItem(title: "Do not disturb", action: nil, keyEquivalent: "")
+    let dndOff = NSMenuItem(title: "Turn off", action: nil, keyEquivalent: "")
 
     /// Bring the bar back on every status change, Ready included. Closing it with ✕ (or Hide)
     /// still works: it stays closed until Claude's status next changes.
@@ -1117,19 +1390,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private static let screenshotApps: Set<String> = ["com.apple.screencaptureui", "com.apple.screencapture", "com.apple.Screenshot"]
 
     /// Checks window owners only (no window titles or contents, so no Screen Recording permission).
+    /// The screenshot apps' process ids are looked up once a poll, not once per window.
     private static func screenshotOnScreen() -> Bool {
+        let pids = Set(screenshotApps.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }.map(\.processIdentifier))
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
         return list.contains { w in
+            if let pid = w[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid) { return true }
             let name = (w[kCGWindowOwnerName as String] as? String ?? "").lowercased()
-            if name.contains("screencapture") || name == "screenshot" { return true }
-            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t else { return false }
-            return screenshotApps.contains(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
+            return name.contains("screencapture") || name == "screenshot"
         }
     }
 
     private func checkScreenshot() {
         let now = CACurrentMediaTime()
-        guard now - lastScreenshotCheck > 0.4 else { return }
+        guard now - lastScreenshotCheck > (fps > 15 ? 0.5 : 1.0) else { return }
         lastScreenshotCheck = now
         let on = Self.screenshotOnScreen()
         if on, !steppedAside {
@@ -1191,12 +1465,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         setupMenuBar()
 
         model.onMoodChange = { [weak self] m in
-            guard let self, !self.steppedAside else { return }
+            guard let self, !self.steppedAside, !DoNotDisturb.on else { return }
             if self.keepShowing || (self.autoShow && m != .idle) { self.showBar() }
             if m == .waiting { self.setPage(.status) }   // Claude needs you: show that, whatever page is up
         }
-        model.onAlert = { [weak self] in self?.showBar(); self?.setPage(.status) }
+        model.onAlert = { [weak self] in
+            guard !DoNotDisturb.on else { return }
+            self?.showBar(); self?.setPage(.status)
+        }
         model.tick()
+        // Keeping up with Claude never stops, even while nothing is drawn (screen locked, display
+        // asleep, bar hidden): "Needs you" sounds, pop-ups and stretch offers matter most when you're
+        // away. Drawing runs on its own timer, and only while someone can see the bar.
+        let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.timer == nil else { return }    // while drawing, each frame ticks
+            self.model.tick()
+        }
+        watch.tolerance = 0.3
+        RunLoop.main.add(watch, forMode: .common)
         if onlyWithClaude && !ClaudePresence.isRunning() {
             sleep()   // started at login with no Claude around: stay out of sight until one starts
         } else {
@@ -1204,6 +1490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             showBar()
         }
         watchForClaude()
+        watchScreen()
     }
 
     // MARK: Only while Claude is running
@@ -1248,8 +1535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         PrivateTouchBar.minimize(bar)
         PrivateTouchBar.setControlStripPresence(trayId, false)
         statusItem.isVisible = false
-        timer?.invalidate()
-        timer = nil
+        stopAnimating()
         setPage(.status)
     }
 
@@ -1262,10 +1548,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         showBar()
     }
 
+    /// The display is asleep or the screen locked: nobody can see the bar, so nothing is drawn.
+    private var screenOff = false
+    private var fps = 0.0
+
     private func startAnimating() {
-        guard timer == nil else { return }
-        timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.frame() }
-        RunLoop.main.add(timer!, forMode: .common)
+        guard timer == nil, !screenOff, !asleep else { return }
+        fps = targetRate()
+        let t = Timer(timeInterval: 1.0 / fps, repeats: true) { [weak self] _ in self?.frame() }
+        t.tolerance = 0.2 / fps               // lets macOS bunch wake-ups together
+        timer = t
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    /// The stats page and the details view are mostly still text: a few frames a second will do.
+    private func targetRate() -> Double {
+        page == .stats || fullView.showingDetails ? min(model.frameRate, 10) : model.frameRate
+    }
+
+    private func stopAnimating() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func watchScreen() {
+        let ws = NSWorkspace.shared.notificationCenter
+        let dnc = DistributedNotificationCenter.default()
+        let off: (Notification) -> Void = { [weak self] _ in
+            self?.screenOff = true
+            self?.stopAnimating()
+        }
+        let on: (Notification) -> Void = { [weak self] _ in
+            guard let self else { return }
+            self.screenOff = false
+            self.model.tick()
+            self.startAnimating()
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: off)
+        ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: off)
+        dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: off)
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { n in
+            // Waking the display can still leave the screen locked: wait for the unlock then.
+            if CGSessionCopyCurrentDictionary().flatMap({ ($0 as NSDictionary)["CGSSessionScreenIsLocked"] as? Bool }) == true { return }
+            on(n)
+        }
+        ws.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main, using: on)
+        dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: on)
     }
 
     @objc private func toggleOnlyWithClaude(_ sender: NSMenuItem) {
@@ -1277,6 +1605,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private func frame() {
         model.tick()
         checkScreenshot()
+        // Draw only as often as what's on the bar needs; switch the timer when that changes.
+        if targetRate() != fps {
+            stopAnimating()
+            startAnimating()
+        }
         switch page {
         case .status: fullView.needsDisplay = true
         case .stats:
@@ -1433,6 +1766,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let sound = menu.addItem(withTitle: "Sound effects", action: #selector(toggleSound(_:)), keyEquivalent: "")
         sound.target = self
         sound.state = SoundFX.enabled ? .on : .off
+        let dndMenu = NSMenu()
+        for (title, tag) in [("For 1 hour", 1), ("For 3 hours", 3), ("Until tomorrow morning", 24), ("Until I turn it off", 0)] {
+            let it = dndMenu.addItem(withTitle: title, action: #selector(startDND(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = tag
+        }
+        dndMenu.addItem(.separator())
+        dndOff.action = #selector(stopDND)
+        dndOff.target = self
+        dndMenu.addItem(dndOff)
+        menu.addItem(dndItem)
+        menu.setSubmenu(dndMenu, for: dndItem)
         let follow = menu.addItem(withTitle: "Follow the window you're in", action: #selector(toggleFollow(_:)), keyEquivalent: "")
         follow.target = self
         follow.state = StatusModel.followsFocus ? .on : .off
@@ -1467,14 +1812,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let offer = previewMenu.addItem(withTitle: "Stretch timer prompt", action: #selector(previewMoment(_:)), keyEquivalent: "")
         offer.target = self
         offer.representedObject = "offer"
-        previewMenu.addItem(.separator())
-        for (title, key) in [("Reading", "read"), ("Searching", "search"), ("Running a command", "terminal"),
-                             ("Thinking", "think"), ("Subagent helper", "subagent"),
-                             ("Committed!", "commit"), ("Tests passed!", "tests"), ("Oops", "oops"),
-                             ("Several sessions", "buddies")] {
-            let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = key
+        for group in [[("Reading", "read"), ("Searching", "search"), ("Running a command", "terminal"),
+                       ("Thinking", "think"), ("Subagent helper", "subagent")],
+                      [("Browsing the web", "web"), ("Writing a new file", "write"), ("Planning", "plan"),
+                       ("Using an MCP tool", "mcp"), ("Building the project", "blocks"), ("Compacting context", "compact"),
+                       ("Long command (coffee)", "coffee")],
+                      [("Committed!", "commit"), ("Tests passed!", "tests"), ("Oops", "oops"),
+                       ("Pushed! (rocket)", "push"), ("Commit streak (fireworks)", "streak"), ("Permission denied", "denied"),
+                       ("Hello (new session)", "hello"), ("Bye (session ended)", "bye")],
+                      [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies")]] {
+            previewMenu.addItem(.separator())
+            for (title, key) in group {
+                let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = key
+            }
         }
         let p = menu.addItem(withTitle: "Preview animation", action: nil, keyEquivalent: "")
         menu.setSubmenu(previewMenu, for: p)
@@ -1485,9 +1837,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     func menuWillOpen(_ menu: NSMenu) {
         stretchItem.isHidden = !model.stretchRunning
+        dndItem.title = DoNotDisturb.menuTitle
+        dndItem.state = DoNotDisturb.on ? .on : .off
+        dndOff.isEnabled = DoNotDisturb.on
         let s = model.scene()
         statusLine.title = "\(s.title.trimmingCharacters(in: CharacterSet(charactersIn: "."))) — \(s.subtitle)"
     }
+
+    /// Do not disturb: tag is hours (24: until 9 tomorrow morning, 0: until turned off).
+    @objc private func startDND(_ sender: NSMenuItem) {
+        switch sender.tag {
+        case 0: DoNotDisturb.until = DoNotDisturb.forever
+        case 24:
+            // The next 9:00: tomorrow's, or this morning's when it's still before 9 (picked at 1 AM).
+            let cal = Calendar.current, now = Date()
+            let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: now)!
+            DoNotDisturb.until = (nine > now ? nine : cal.date(byAdding: .day, value: 1, to: nine)!).timeIntervalSince1970
+        default: DoNotDisturb.until = Date().timeIntervalSince1970 + Double(sender.tag) * 3600
+        }
+    }
+
+    @objc private func stopDND() { DoNotDisturb.until = 0 }
 
     @objc private func toggleFollow(_ sender: NSMenuItem) {
         StatusModel.followsFocus.toggle()
@@ -1513,9 +1883,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case "terminal": model.previewTool(.terminal)
         case "think": model.previewTool(.think)
         case "subagent": model.previewTool(.subagent)
+        case "web": model.previewTool(.web)
+        case "write": model.previewTool(.write)
+        case "plan": model.previewTool(.plan)
+        case "mcp": model.previewTool(.mcp)
+        case "blocks": model.previewTool(.blocks)
+        case "compact": model.previewTool(.compact)
+        case "coffee": model.previewTool(.coffee)
         case "commit": model.previewReaction(.commit)
         case "tests": model.previewReaction(.tests)
         case "oops": model.previewReaction(.oops)
+        case "push": model.previewReaction(.push)
+        case "streak": model.previewReaction(.streak)
+        case "denied": model.previewReaction(.denied)
+        case "hello": model.previewReaction(.hello)
+        case "bye": model.previewReaction(.bye)
+        case "nightcap": model.previewNightcap()
         default: model.previewBuddies()
         }
     }

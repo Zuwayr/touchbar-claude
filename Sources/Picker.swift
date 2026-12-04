@@ -82,106 +82,126 @@ struct Picker {
 }
 
 enum TerminalTyper {
-    /// Types a line into the Terminal tab on `tty`, and brings that tab forward so the result
-    /// (or any confirmation Claude Code asks for) is visible. macOS asks for permission once.
-    static func type(_ line: String, tty: String, done: @escaping (_ error: String?) -> Void) {
-        let script = """
-        on run argv
-            tell application "Terminal"
-                repeat with w in windows
-                    repeat with t in tabs of w
-                        if tty of t is (item 1 of argv) then
-                            do script (item 2 of argv) in t
-                            set selected of t to true
-                            set index of w to 1
-                            activate
-                            return "ok"
-                        end if
-                    end repeat
-                end repeat
-            end tell
-            return "missing"
-        end run
-        """
-        let p = Process(), out = Pipe(), err = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", script, tty, line]
-        p.standardOutput = out
-        p.standardError = err
-        p.terminationHandler = { p in
-            let said = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let failed = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            var error: String?
-            if p.terminationStatus != 0 {
-                NSLog("Touchbar Claude: osascript failed: %@", failed)
-                error = failed.contains("-1743") ? "Allow it in Privacy settings → Automation" : "Couldn't type into Terminal"
-            } else if !said.hasPrefix("ok") {
-                error = "Couldn't find that Terminal tab"
-            }
-            DispatchQueue.main.async { done(error) }
-        }
-        do { try p.run() } catch { done("Couldn't type into Terminal") }
-    }
+    static let terminal = "com.apple.Terminal", iterm = "com.googlecode.iterm2", ghostty = "com.mitchellh.ghostty"
 
-    static func canFocus(_ bundle: String) -> Bool { ["com.apple.Terminal", "com.googlecode.iterm2"].contains(bundle) }
+    /// Terminals whose tabs can be found by tty, brought forward and typed into.
+    static func canFocus(_ bundle: String) -> Bool { [terminal, iterm, ghostty].contains(bundle) }
 
-    /// Brings the Terminal or iTerm2 tab on `tty` to the front. `done(false)` if it couldn't.
-    static func focus(tty: String, in bundle: String, done: @escaping (Bool) -> Void) {
-        let terminal = """
-        on run argv
-            tell application "Terminal"
-                repeat with w in windows
-                    repeat with t in tabs of w
-                        if tty of t is (item 1 of argv) then
-                            set selected of t to true
-                            set index of w to 1
-                            activate
-                            return "ok"
-                        end if
+    /// AppleScript that finds the tab on `item 1 of argv`, does `action` there and returns "ok",
+    /// or returns "missing". `action` sees the tab as `t` (and the session or terminal as `s`).
+    private static func script(_ bundle: String, _ action: String) -> String {
+        switch bundle {
+        case iterm:
+            return """
+            on run argv
+                tell application "iTerm2"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            repeat with s in sessions of t
+                                if tty of s is (item 1 of argv) then
+                                    \(action)
+                                    select w
+                                    tell t to select
+                                    tell s to select
+                                    activate
+                                    return "ok"
+                                end if
+                            end repeat
+                        end repeat
                     end repeat
-                end repeat
-            end tell
-            return "missing"
-        end run
-        """
-        let iterm = """
-        on run argv
-            tell application "iTerm2"
-                repeat with w in windows
-                    repeat with t in tabs of w
-                        repeat with s in sessions of t
-                            if tty of s is (item 1 of argv) then
-                                select w
-                                tell t to select
-                                tell s to select
+                end tell
+                return "missing"
+            end run
+            """
+        case ghostty:
+            return """
+            on run argv
+                tell application "Ghostty"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            repeat with s in terminals of t
+                                if tty of s is (item 1 of argv) then
+                                    \(action)
+                                    select tab t
+                                    focus s
+                                    activate
+                                    return "ok"
+                                end if
+                            end repeat
+                        end repeat
+                    end repeat
+                end tell
+                return "missing"
+            end run
+            """
+        default:
+            return """
+            on run argv
+                tell application "Terminal"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            if tty of t is (item 1 of argv) then
+                                \(action)
+                                set selected of t to true
+                                set index of w to 1
                                 activate
                                 return "ok"
                             end if
                         end repeat
                     end repeat
-                end repeat
-            end tell
-            return "missing"
-        end run
-        """
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", bundle == "com.apple.Terminal" ? terminal : iterm, tty]
-        p.standardOutput = out
-        p.standardError = Pipe()
-        p.terminationHandler = { p in
-            let said = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let ok = p.terminationStatus == 0 && said.hasPrefix("ok")
-            DispatchQueue.main.async { done(ok) }
+                end tell
+                return "missing"
+            end run
+            """
         }
-        do { try p.run() } catch { done(false) }
     }
 
-    /// The tty of the tab you're looking at in Terminal or iTerm2 (nil if it can't be asked).
+    private static func run(_ script: String, _ args: [String], done: @escaping (_ ok: Bool, _ said: String, _ error: String) -> Void) {
+        let p = Process(), out = Pipe(), err = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", script] + args
+        p.standardOutput = out
+        p.standardError = err
+        p.terminationHandler = { p in
+            let said = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let failed = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            DispatchQueue.main.async { done(p.terminationStatus == 0 && said.hasPrefix("ok"), said, failed) }
+        }
+        do { try p.run() } catch { done(false, "", "\(error)") }
+    }
+
+    /// Types a line (and Return) into the tab on `tty`, and brings that tab forward so the result
+    /// (or any confirmation Claude Code asks for) is visible. macOS asks for permission once.
+    static func type(_ line: String, tty: String, in bundle: String, done: @escaping (_ error: String?) -> Void) {
+        let action: String
+        switch bundle {
+        case iterm: action = "tell s to write text (item 2 of argv)"
+        case ghostty: action = "input text (item 2 of argv) to s\n                    send key \"enter\" to s"
+        default: action = "do script (item 2 of argv) in t"
+        }
+        run(script(bundle, action), [tty, line]) { ok, said, failed in
+            if ok { return done(nil) }
+            if !failed.isEmpty {
+                NSLog("Touchbar Claude: osascript failed: %@", failed)
+                return done(failed.contains("-1743") ? "Allow it in Privacy settings → Automation" : "Couldn't type into that tab")
+            }
+            done(said.hasPrefix("missing") ? "Couldn't find that tab" : "Couldn't type into that tab")
+        }
+    }
+
+    /// Brings the tab on `tty` to the front. `done(false)` if it couldn't.
+    static func focus(tty: String, in bundle: String, done: @escaping (Bool) -> Void) {
+        run(script(bundle, "-- just bring it forward"), [tty]) { ok, _, _ in done(ok) }
+    }
+
+    /// The tty of the tab you're looking at (nil if it can't be asked).
     static func selectedTTY(in bundle: String, done: @escaping (String?) -> Void) {
-        let script = bundle == "com.apple.Terminal"
-            ? "tell application \"Terminal\" to get tty of selected tab of front window"
-            : "tell application \"iTerm2\" to get tty of current session of current window"
+        let script: String
+        switch bundle {
+        case terminal: script = "tell application \"Terminal\" to get tty of selected tab of front window"
+        case ghostty: script = "tell application \"Ghostty\" to get tty of focused terminal of selected tab of front window"
+        default: script = "tell application \"iTerm2\" to get tty of current session of current window"
+        }
         let p = Process(), out = Pipe()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         p.arguments = ["-e", script]
@@ -193,6 +213,51 @@ enum TerminalTyper {
             DispatchQueue.main.async { done(p.terminationStatus == 0 && s.hasPrefix("/dev/") ? s : nil) }
         }
         do { try p.run() } catch { done(nil) }
+    }
+
+    /// Opens a new window in Ghostty in the home folder and starts `command` there (the shell stays
+    /// open after it exits). `done(false)` if Ghostty couldn't be asked.
+    static func startInGhostty(_ command: String, done: @escaping (Bool) -> Void) {
+        let script = """
+        on run argv
+            tell application "Ghostty"
+                set cfg to new surface configuration
+                set initial working directory of cfg to (item 1 of argv)
+                set initial input of cfg to (item 2 of argv)
+                new window with configuration cfg
+                activate
+            end tell
+            return "ok"
+        end run
+        """
+        // Not running yet: launching it opens its usual first window, so use that one rather than
+        // opening a second next to it.
+        let launching = """
+        on run argv
+            tell application "Ghostty"
+                activate
+                repeat 50 times
+                    if (count of windows) > 0 then exit repeat
+                    delay 0.1
+                end repeat
+                set s to focused terminal of selected tab of front window
+                input text ("cd " & quoted form of (item 1 of argv) & " && " & (item 2 of argv)) to s
+                send key "enter" to s
+            end tell
+            return "ok"
+        end run
+        """
+        if NSRunningApplication.runningApplications(withBundleIdentifier: ghostty).isEmpty {
+            run(launching, [NSHomeDirectory(), command]) { ok, _, failed in
+                if !ok { NSLog("Touchbar Claude: couldn't start Claude in Ghostty: %@", failed) }
+                done(ok)
+            }
+            return
+        }
+        run(script, [NSHomeDirectory(), command + "\n"]) { ok, _, failed in
+            if !ok { NSLog("Touchbar Claude: couldn't start Claude in Ghostty: %@", failed) }
+            done(ok)
+        }
     }
 
     /// The terminal device a process is attached to, e.g. "/dev/ttys003".
