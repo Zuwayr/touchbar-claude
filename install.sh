@@ -31,6 +31,7 @@ if mode == "install":
         ("PreToolUse", "*", "working"),
         ("PostToolUse", "*", "working"),
         ("PostToolUseFailure", "*", "working"),
+        ("PermissionRequest", "*", "waiting"),               # Allow / Deny from the bar: waits for your tap
         ("Notification", "permission_prompt", "waiting"),
         ("Notification", "elicitation_dialog", "waiting"),   # Claude asks you a question
         ("Notification", "idle_prompt", "interrupted"),      # after Esc there's no Stop: this ends "working"
@@ -39,7 +40,9 @@ if mode == "install":
         ("SessionEnd", None, "end"),
     ]
     for ev, matcher, st in wanted:
-        g = {"hooks": [{"type": "command", "command": cmd(st, ev), "timeout": 5}]}
+        # The permission hook waits (up to 9 minutes) for a tap on the bar; Claude Code's own
+        # dialog is up at the same time, so the wait never holds you up.
+        g = {"hooks": [{"type": "command", "command": cmd(st, ev), "timeout": 600 if ev == "PermissionRequest" else 5}]}
         if matcher: g = {"matcher": matcher, **g}
         hooks.setdefault(ev, []).append(g)
     # Status line: only claim it if you don't already have one (it prints only a coloured dot).
