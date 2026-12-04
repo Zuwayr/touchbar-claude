@@ -95,6 +95,30 @@ struct Limits {
     var cost: Double?             // this session's spend so far, in USD
     var context: Double?          // how full this session's context window is, 0...100
 
+    /// The context window a session really has. `context_window_size` is the model's largest window
+    /// (1M), even when a smaller one is set (say 400k for auto-compact); `used_percentage` is
+    /// measured against the real one. So the window is worked back from the percentage: a whole
+    /// number, so it's snapped to the roundest size that fits (400k rather than 398.9k).
+    static func windowSize(_ w: [String: Any]) -> Int? {
+        let size = (w["context_window_size"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+        guard let pct = (w["used_percentage"] as? NSNumber)?.doubleValue, pct >= 2,
+              let u = w["current_usage"] as? [String: Any] else { return size }
+        let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+            .compactMap { (u[$0] as? NSNumber)?.intValue }.reduce(0, +)
+        guard used > 0 else { return size }
+        // Every window that rounds to this percentage.
+        let lo = Double(used) * 100 / (pct + 0.5), hi = Double(used) * 100 / max(pct - 0.5, 0.5)
+        if let size, Double(size) >= lo, Double(size) <= hi { return size }   // the reported size fits: keep it
+        let guess = Double(used) * 100 / pct
+        for step in [100_000.0, 50_000, 10_000, 1_000] {
+            let first = (lo / step).rounded(.up), last = (hi / step).rounded(.down)
+            guard first <= last else { continue }
+            let pick = min(max((guess / step).rounded(), first), last) * step
+            return min(Int(pick), size ?? Int.max)
+        }
+        return min(Int(guess.rounded()), size ?? Int.max)
+    }
+
     /// This session's own status line numbers, topped up from other sessions where it has none
     /// (the VS Code extension panel and the Claude app never run a status line): plan usage is
     /// account-wide, so a Terminal session's fresh numbers hold for every session; the context
@@ -129,7 +153,7 @@ struct Limits {
         if let w = o["context_window"] as? [String: Any], !(w["current_usage"] is NSNull),
            let id = (o["model"] as? [String: Any])?["id"] as? String,
            SessionDetails.baseModel(id) == SessionDetails.baseModel(d.model) {
-            l.contextLimit = (w["context_window_size"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            l.contextLimit = windowSize(w)
         }
         l.cost = ((o["cost"] as? [String: Any])?["total_cost_usd"] as? NSNumber)?.doubleValue
         // Replies bring new numbers, so they must be saved after the latest one. The file is also rewritten
