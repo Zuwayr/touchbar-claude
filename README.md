@@ -75,6 +75,7 @@ It also reacts when something happens:
 - **Okay, not that:** shrugs when you say no to a tool.
 - **Hello!** and **Bye!**: waves when a session starts and when one ends.
 - **After midnight** (until 5): wears a nightcap.
+- **6 7!** when a session's context crosses 67%, or Claude finishes in exactly 1m 7s: both hands out, bobbing up and down, with a little 6 and 7 riding on them.
 
 <br>
 
@@ -220,7 +221,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Run slash commands right away:** presses Return after typing a command from the / page.
 - **Only while Claude is running:** on by default. The bar, the Control Strip mascot and this icon hide a few seconds after the Claude app and every Claude Code session have quit, and come back when one starts.
 - **Cancel stretch timer:** shown only while a timer runs.
-- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question and the Stop button.
+- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question, the Stop button and 6 7.
 - **Quit Touchbar Claude**
 
 <br>

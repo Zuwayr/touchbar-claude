@@ -36,9 +36,10 @@ enum ToolKind {
 
 /// A short reaction to something that just happened in a session.
 enum ReactionKind: String {
-    case commit, tests, oops, push, streak, denied, hello, bye
+    case commit, tests, oops, push, streak, denied, hello, bye, sixSeven
     var duration: Double {
         switch self {
+        case .sixSeven: return 3.0
         case .oops, .denied: return 2.2
         case .streak: return 3.2
         case .hello, .bye: return 2.4
@@ -556,6 +557,22 @@ private func deniedPose(_ t: Double) -> Pose {
     return p
 }
 
+/// "6 7": both hands out, palms up, bobbing up and down in turn like a pair of scales, with a
+/// little sway and a smug look.
+private func sixSevenPose(_ t: Double) -> Pose {
+    var p = Pose()
+    let on = power2Out(seg(t, 0, 0.2)) * (1 - power2InOut(seg(t, 2.6, 3.0)))   // ease in and out
+    let bob = sin(t * 2 * .pi / sixSevenPeriod)
+    p.lArm.dx = -11 * CGFloat(on); p.rArm.dx = 11 * CGFloat(on)
+    p.lArm.dy = CGFloat(on * (4 - 10 * bob)); p.rArm.dy = CGFloat(on * (4 + 10 * bob))
+    p.bodyRot = CGFloat(on * 3 * bob)
+    p.bodyDY = -CGFloat(on * 1.5 * abs(bob))
+    p.eyes = .happy
+    p.eyeDX = CGFloat(on * 2 * bob)
+    return p
+}
+let sixSevenPeriod = 0.5
+
 /// Hello (a new session) or bye (one ended): a wave.
 private func wavePose(_ t: Double, bye: Bool) -> Pose {
     var p = Pose()
@@ -774,6 +791,10 @@ enum Renderer {
 
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool, roamSpan: CGFloat) {
         let t = sc.t
+        if let r = sc.reaction, r.kind == .sixSeven, sc.mood != .idle {   // whatever it was doing
+            drawReaction(c, r, compact: compact)
+            return
+        }
         switch sc.mood {
         case .idle:
             var p: Pose
@@ -1765,7 +1786,33 @@ enum Renderer {
             drawSparkles(c, r.t)
             p = happyPose(r.t); p.gx = x
             drawMascot(c, p)
+        case .sixSeven:
+            p = sixSevenPose(r.t); p.gx = x
+            drawMascot(c, p)
+            if !compact { drawSixSevenDigits(c, p, r.t) }
         }
+    }
+
+    /// A pixel "6" over the left hand and "7" over the right, riding up and down with them.
+    private static func drawSixSevenDigits(_ c: CGContext, _ p: Pose, _ t: Double) {
+        let glyphs = [["###", "#..", "###", "#.#", "###"], ["###", "..#", ".#.", ".#.", ".#."]]
+        let pop = power2Out(seg(t, 0.1, 0.35)) * (1 - power2InOut(seg(t, 2.6, 2.9)))
+        guard pop > 0.05 else { return }
+        let u: CGFloat = 4.5 * CGFloat(pop)                     // pops in from nothing
+        c.saveGState()
+        c.setFillColor(CGColor(gray: 1, alpha: CGFloat(pop)))
+        for (i, g) in glyphs.enumerated() {
+            let arm = i == 0 ? p.lArm : p.rArm
+            let hand = i == 0 ? G.lArm : G.rArm
+            let cx = p.gx + hand.midX + arm.dx + (i == 0 ? -3 : 3)
+            let top = p.gy + hand.minY + arm.dy - 5 * u - 3
+            for (r, row) in g.enumerated() {
+                for (col, ch) in row.enumerated() where ch == "#" {
+                    c.fill(CGRect(x: cx - 1.5 * u + CGFloat(col) * u, y: top + CGFloat(r) * u, width: u + 0.4, height: u + 0.4))
+                }
+            }
+        }
+        c.restoreGState()
     }
 
     /// Set for each frame from the scene: drawMascot adds the nightcap when it's late.
