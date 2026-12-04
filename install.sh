@@ -34,6 +34,7 @@ if mode == "install":
         ("Notification", "permission_prompt", "waiting"),
         ("Notification", "elicitation_dialog", "waiting"),   # Claude asks you a question
         ("Notification", "idle_prompt", "interrupted"),      # after Esc there's no Stop: this ends "working"
+        ("PreCompact", None, "working"),                     # compacting the context: its own animation
         ("Stop", None, "done"),
         ("SessionEnd", None, "end"),
     ]

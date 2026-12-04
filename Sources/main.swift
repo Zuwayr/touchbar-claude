@@ -94,7 +94,10 @@ final class StatusModel {
     private var live: [Session] = []
     /// The latest reaction-worthy moment per session (from the hook's events folder), and the
     /// states and moments already heard, so each one plays its sound once.
-    private var events: [String: (kind: ReactionKind, at: Double)] = [:]
+    private var events: [String: (kind: ReactionKind, at: Double, count: Int)] = [:]
+    /// When a session last ended (the hook leaves a note), for the goodbye wave.
+    private var byeAt = 0.0
+    private var lastEventSeen = 0.0
     private var heardStates: [String: String]?
     private var heardEvents: [String: Double] = [:]
     /// Previews of the new animations, cleared when the preview ends.
@@ -132,6 +135,17 @@ final class StatusModel {
         cleanUp(now)
         live = sessions.filter { Self.hostApp(of: $0.id) != nil }
         events = Self.readEvents(for: sessions)
+        let byeFile = Self.dir.deletingLastPathComponent().appendingPathComponent("events/_bye")
+        if let text = try? String(contentsOf: byeFile, encoding: .utf8),
+           let at = text.split(separator: " ").dropFirst().first.flatMap({ Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) {
+            byeAt = at
+        }
+        // Something new happened (a hello, a bye, a reaction): wake up to show it.
+        let newest = max(byeAt, events.values.map(\.at).max() ?? 0)
+        if newest > lastEventSeen {
+            if lastEventSeen > 0 { wake() }
+            lastEventSeen = newest
+        }
         playSounds()
         followFocus()
         let couldJump = canJump
@@ -277,7 +291,18 @@ final class StatusModel {
     func previewReaction(_ kind: ReactionKind) {
         startPreview(.working)
         previewReaction = (kind, CACurrentMediaTime())
-        (kind == .oops ? SoundFX.oops : SoundFX.win).play()
+        switch kind {
+        case .oops, .denied: SoundFX.oops.play()
+        case .hello, .bye: break
+        default: SoundFX.win.play()
+        }
+    }
+
+    /// Shows the nightcap for a while, whatever the time.
+    private var nightcapPreview = 0.0
+    func previewNightcap() {
+        startPreview(.idle)
+        nightcapPreview = CACurrentMediaTime() + 12
     }
 
     func previewBuddies() {
@@ -287,14 +312,14 @@ final class StatusModel {
 
     // MARK: Reactions and sounds
 
-    private static func readEvents(for sessions: [Session]) -> [String: (kind: ReactionKind, at: Double)] {
+    private static func readEvents(for sessions: [Session]) -> [String: (kind: ReactionKind, at: Double, count: Int)] {
         let dir = Self.dir.deletingLastPathComponent().appendingPathComponent("events")
-        var out: [String: (kind: ReactionKind, at: Double)] = [:]
+        var out: [String: (kind: ReactionKind, at: Double, count: Int)] = [:]
         for s in sessions {
             guard let text = try? String(contentsOf: dir.appendingPathComponent(s.id), encoding: .utf8) else { continue }
             let parts = text.split(whereSeparator: \.isWhitespace)
             guard parts.count >= 2, let kind = ReactionKind(rawValue: String(parts[0])), let at = Double(parts[1]) else { continue }
-            out[s.id] = (kind, at)
+            out[s.id] = (kind, at, parts.count > 2 ? Int(parts[2]) ?? 1 : 1)
         }
         return out
     }
@@ -303,7 +328,7 @@ final class StatusModel {
     private func reaction(of sid: String) -> Reaction? {
         guard let e = events[sid] else { return nil }
         let t = Date().timeIntervalSince1970 - e.at
-        return t >= 0 && t < e.kind.duration ? Reaction(kind: e.kind, t: t) : nil
+        return t >= 0 && t < e.kind.duration ? Reaction(kind: e.kind, t: t, count: e.count) : nil
     }
 
     /// One sound per poll at most, the most important first. Nothing plays for what was
@@ -317,9 +342,9 @@ final class StatusModel {
         guard let before = heardStates else { return }
         let changed = sessions.filter { before[$0.id] != $0.state }.map(\.state)
         let now = Date().timeIntervalSince1970
-        let kinds = fresh.values.filter { now - $0.at < 10 }.map(\.kind)
+        let kinds = fresh.values.filter { now - $0.at < 10 && $0.kind != .hello && $0.kind != .bye }.map(\.kind)
         if changed.contains("waiting") { SoundFX.needsYou.play() }
-        else if kinds.contains(.oops) { SoundFX.oops.play() }
+        else if kinds.contains(.oops) || kinds.contains(.denied) { SoundFX.oops.play() }
         else if changed.contains("done") { SoundFX.done.play() }
         else if !kinds.isEmpty { SoundFX.win.play() }
     }
@@ -850,6 +875,8 @@ final class StatusModel {
     var frameRate: Double {
         if preview != nil || petStart != nil || moment != nil || stretchOffer != nil { return 30 }
         if napStart != nil { return 8 }
+        let wall = Date().timeIntervalSince1970
+        if wall - byeAt < 3 || events.values.contains(where: { wall - $0.at < $0.kind.duration + 0.5 }) { return 30 }
         if mood != .idle || !working.isEmpty || !waiting.isEmpty || !done.isEmpty { return 24 }
         return roaming || clock < promptUntil ? 20 : 15
     }
@@ -881,6 +908,17 @@ final class StatusModel {
 
     func scene() -> Scene {
         var s = moodScene()
+        let hour = Calendar.current.component(.hour, from: Date())
+        s.nightcap = (0..<5).contains(hour) || CACurrentMediaTime() < nightcapPreview
+        // A session just ended and nothing else is going on: wave it goodbye.
+        let byeT = Date().timeIntervalSince1970 - byeAt
+        if s.mood == .idle, preview == nil, byeT >= 0, byeT < ReactionKind.bye.duration {
+            let r = Reaction(kind: .bye, t: byeT)
+            s.reaction = r
+            s.roaming = false
+            s.slideFrom = 0
+            (s.title, s.subtitle) = Self.reactionText(r, tool: "")
+        }
         if !s.roaming { s.buddies = buddies() }
         if preview == nil {
             s.color = color(of: mainId)
@@ -945,7 +983,15 @@ final class StatusModel {
         let isPreview = preview != nil
         switch mood {
         case .idle:
-            if canJump { return Scene(mood: .idle, t: t, title: "Ready", subtitle: isPreview ? "Waiting for your prompt" : readyLine()) }
+            if canJump {
+                var s = Scene(mood: .idle, t: t, title: "Ready", subtitle: isPreview ? "Waiting for your prompt" : readyLine())
+                if !isPreview, let id = mainId, let r = reaction(of: id), r.kind == .hello {
+                    s.reaction = r
+                    (s.title, s.subtitle) = Self.reactionText(r, tool: "")
+                    if let p = projectTag ?? Self.metaLines(id).dropFirst(4).first, !p.isEmpty { s.subtitle = "New session · \(p)" }
+                }
+                return s
+            }
             let prompting = clock < promptUntil
             return Scene(mood: .idle, t: clock - (prompting ? promptStart : roamStart), title: "Ready",
                          subtitle: "Tap to start Claude", roaming: !prompting,
@@ -959,32 +1005,30 @@ final class StatusModel {
             // The big mascot's own session first.
             let w = working.sorted { ($0.id == mainId ? 1 : 0, $0.updated) > ($1.id == mainId ? 1 : 0, $1.updated) }
             var sub: String
+            // A command that's been running a while: time for a coffee.
+            let longWait = !isPreview && w.first.map { ToolKind.of($0.tool) == .terminal && now - $0.updated > 30 } == true
             if let s = w.first, !isPreview {
-                sub = "\(Self.label(for: s.tool)) · \(Self.duration(now - s.workStart))"
+                let what = longWait ? "Waiting on a long command" : Self.label(for: s.tool)
+                sub = "\(what) · \(Self.duration(now - s.workStart))"
                 if w.count > 1 { sub += " · \(w.count) sessions" }
                 sub = tagged(sub)
             } else {
-                sub = "Editing files · \(Self.duration(t))"
+                sub = "\(Self.sampleLabel(previewTool ?? .build)) · \(Self.duration(t))"
             }
             // A new spinner verb every few seconds, starting somewhere different each prompt.
             let seed = Int(w.first?.workStart ?? 0) % SpinnerVerbs.all.count
             let verb = SpinnerVerbs.all[(seed + Int(t / 3.2) * 11) % SpinnerVerbs.all.count]  // 11 is coprime with the count, so every verb comes up
             var s = Scene(mood: .working, t: t, title: verb + dots, subtitle: sub)
-            s.tool = previewTool ?? (isPreview ? .build : ToolKind.of(w.first?.tool ?? ""))
+            s.tool = previewTool ?? (isPreview ? .build : longWait ? .coffee : ToolKind.of(w.first?.tool ?? ""))
             if let p = previewReaction {
                 let rt = CACurrentMediaTime() - p.start
                 if rt < p.kind.duration { s.reaction = Reaction(kind: p.kind, t: rt) }
             } else if !isPreview, let sid = w.first?.id {
                 s.reaction = reaction(of: sid)
             }
-            if let r = s.reaction {
-                switch r.kind {
-                case .commit: s.title = "Committed!"; s.subtitle = "Nice one"
-                case .tests: s.title = "Tests passed!"; s.subtitle = "All green"
-                case .oops:
-                    s.title = "Oops"
-                    s.subtitle = Self.failed(isPreview ? "Bash" : w.first?.tool ?? "") + " failed · Claude's on it"
-                }
+            if var r = s.reaction {
+                if isPreview && r.kind == .streak { r.count = 3; s.reaction = r }
+                (s.title, s.subtitle) = Self.reactionText(r, tool: isPreview ? "Bash" : w.first?.tool ?? "")
             }
             return s
         case .done:
@@ -1001,7 +1045,11 @@ final class StatusModel {
         switch tool {
         case "": return "Thinking"
         case "Bash", "BashOutput", "KillShell": return "Running a command"
-        case "Edit", "MultiEdit", "Write", "NotebookEdit": return "Editing files"
+        case "Edit", "MultiEdit", "NotebookEdit": return "Editing files"
+        case "Write": return "Writing a new file"
+        case "Bash.build": return "Building the project"
+        case "Compact": return "Compacting context"
+        case "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "EnterPlanMode", "ExitPlanMode": return "Planning"
         case "Read": return "Reading files"
         case "Grep", "Glob", "LS": return "Searching the code"
         case "WebFetch", "WebSearch": return "Browsing the web"
@@ -1011,14 +1059,53 @@ final class StatusModel {
         }
     }
 
+    /// The status text for a costume, for previews.
+    static func sampleLabel(_ kind: ToolKind) -> String {
+        switch kind {
+        case .build: return "Editing files"
+        case .read: return "Reading files"
+        case .search: return "Searching the code"
+        case .terminal: return "Running a command"
+        case .think: return "Thinking"
+        case .subagent: return "Running a subagent"
+        case .web: return "Browsing the web"
+        case .write: return "Writing a new file"
+        case .plan: return "Planning"
+        case .mcp: return "Using a tool"
+        case .blocks: return "Building the project"
+        case .compact: return "Compacting context"
+        case .coffee: return "Waiting on a long command"
+        }
+    }
+
     /// What went wrong, for "… failed".
     static func failed(_ tool: String) -> String {
         switch ToolKind.of(tool) {
         case .terminal: return "A command"
         case .read: return "Reading a file"
         case .search: return "A search"
-        case .build: return tool.hasPrefix("mcp__") || tool.isEmpty ? "A tool" : "An edit"
-        case .think, .subagent: return "A step"
+        case .build: return tool.isEmpty ? "A tool" : "An edit"
+        case .mcp: return "A tool"
+        case .web: return "A web request"
+        case .write: return "Writing a file"
+        case .blocks: return "The build"
+        case .compact: return "Compacting"
+        case .coffee: return "A command"
+        case .think, .subagent, .plan: return "A step"
+        }
+    }
+
+    /// Title and subtitle for a reaction.
+    static func reactionText(_ r: Reaction, tool: String) -> (String, String) {
+        switch r.kind {
+        case .commit: return ("Committed!", "Nice one")
+        case .tests: return ("Tests passed!", "All green")
+        case .oops: return ("Oops", failed(tool) + " failed · Claude's on it")
+        case .push: return ("Pushed!", "Off it goes")
+        case .streak: return ("On a roll!", "\(r.count) commits in a row")
+        case .denied: return ("Okay, not that", "Claude will find another way")
+        case .hello: return ("Hello!", "New session")
+        case .bye: return ("Bye!", "Session ended")
         }
     }
 
@@ -1708,14 +1795,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let offer = previewMenu.addItem(withTitle: "Stretch timer prompt", action: #selector(previewMoment(_:)), keyEquivalent: "")
         offer.target = self
         offer.representedObject = "offer"
-        previewMenu.addItem(.separator())
-        for (title, key) in [("Reading", "read"), ("Searching", "search"), ("Running a command", "terminal"),
-                             ("Thinking", "think"), ("Subagent helper", "subagent"),
-                             ("Committed!", "commit"), ("Tests passed!", "tests"), ("Oops", "oops"),
-                             ("Several sessions", "buddies")] {
-            let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = key
+        for group in [[("Reading", "read"), ("Searching", "search"), ("Running a command", "terminal"),
+                       ("Thinking", "think"), ("Subagent helper", "subagent")],
+                      [("Browsing the web", "web"), ("Writing a new file", "write"), ("Planning", "plan"),
+                       ("Using an MCP tool", "mcp"), ("Building the project", "blocks"), ("Compacting context", "compact"),
+                       ("Long command (coffee)", "coffee")],
+                      [("Committed!", "commit"), ("Tests passed!", "tests"), ("Oops", "oops"),
+                       ("Pushed! (rocket)", "push"), ("Commit streak (fireworks)", "streak"), ("Permission denied", "denied"),
+                       ("Hello (new session)", "hello"), ("Bye (session ended)", "bye")],
+                      [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies")]] {
+            previewMenu.addItem(.separator())
+            for (title, key) in group {
+                let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = key
+            }
         }
         let p = menu.addItem(withTitle: "Preview animation", action: nil, keyEquivalent: "")
         menu.setSubmenu(previewMenu, for: p)
@@ -1771,9 +1865,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case "terminal": model.previewTool(.terminal)
         case "think": model.previewTool(.think)
         case "subagent": model.previewTool(.subagent)
+        case "web": model.previewTool(.web)
+        case "write": model.previewTool(.write)
+        case "plan": model.previewTool(.plan)
+        case "mcp": model.previewTool(.mcp)
+        case "blocks": model.previewTool(.blocks)
+        case "compact": model.previewTool(.compact)
+        case "coffee": model.previewTool(.coffee)
         case "commit": model.previewReaction(.commit)
         case "tests": model.previewReaction(.tests)
         case "oops": model.previewReaction(.oops)
+        case "push": model.previewReaction(.push)
+        case "streak": model.previewReaction(.streak)
+        case "denied": model.previewReaction(.denied)
+        case "hello": model.previewReaction(.hello)
+        case "bye": model.previewReaction(.bye)
+        case "nightcap": model.previewNightcap()
         default: model.previewBuddies()
         }
     }

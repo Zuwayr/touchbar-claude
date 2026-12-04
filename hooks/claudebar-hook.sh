@@ -26,6 +26,9 @@ meta="$base/meta"
 events="$base/events"
 
 if [ "$state" = "end" ]; then
+  # Goodbye: the app waves when a session ends (not one of its own: the file is shared).
+  mkdir -p "$events" 2>/dev/null
+  printf 'bye %s\n' "$(date +%s)" > "$events/_bye.tmp" && mv -f "$events/_bye.tmp" "$events/_bye"
   rm -f "$f" "$meta/$sid" "$events/$sid" "$base/colors/$sid"
   exit 0
 fi
@@ -42,7 +45,28 @@ fi
 tool=""
 case "$event" in
   PreToolUse|PostToolUse|PostToolUseFailure) tool=$(field tool_name | tr -cd 'A-Za-z0-9_.-') ;;
+  PreCompact) tool=Compact ;;                      # compacting the context: its own animation
 esac
+shown=$tool                                        # the tool as the app sees it
+# A build command gets the block-stacking animation instead of the terminal.
+if [ "$event" = "PreToolUse" ] && [ "$tool" = "Bash" ]; then
+  [ "$(field tool_input.command | awk '
+    function isbuild(seg,   w, n, k, a, b) {
+      n = split(seg, w, /[ \t]+/); k = 1
+      while (k <= n && (w[k] == "" || w[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || w[k] ~ /^(sudo|time|env|exec|command|nice|\(|\{)$/)) k++
+      a = w[k]; sub(/^.*\//, "", a); b = w[k + 1]
+      if (a ~ /^(npm|yarn|pnpm|bun)$/ && (b == "build" || (b == "run" && w[k + 2] ~ /^build/))) return 1
+      if (a ~ /^(swift|cargo|go|dotnet|zig|gradle|gradlew|docker|flutter|stack|cabal|vite|next|nuxt|astro|turbo|nx)$/ && b == "build") return 1
+      if (a ~ /^(mvn|mvnw)$/ && b ~ /^(package|install|compile|verify)$/) return 1
+      if (a == "cmake" && b == "--build") return 1
+      if (a == "make" && b !~ /^(test|check|clean|install|help)$/) return 1
+      if (a == "xcodebuild") { for (j = k + 1; j <= n; j++) if (w[j] == "test") return 0; return 1 }
+      if (a ~ /^(swiftc|tsc|webpack|esbuild|rollup|ninja|build\.sh|build)$/) return 1
+      return 0
+    }
+    { s = s $0 "\n" }
+    END { gsub(/&&|\|\||;|\|/, "\n", s); n = split(s, segs, "\n"); for (i = 1; i <= n; i++) if (isbuild(segs[i])) { print 1; exit } }')" = 1 ] && shown=Bash.build
+fi
 
 # The session's details, for the app: where its transcript is, what is hosting it, its project.
 if [ "$event" = "SessionStart" ] || [ "$event" = "UserPromptSubmit" ] || [ ! -f "$meta/$sid" ]; then
@@ -99,8 +123,20 @@ now=$(date +%s)
 # commit or test run that succeeded (a failed command comes as PostToolUseFailure, never PostToolUse).
 kind=""
 case "$event" in
+  SessionStart)
+    [ "$(field source)" = "compact" ] || kind=hello          # a new (or resumed) session waves hello
+    ;;
   PostToolUseFailure)
-    case "$(field is_interrupt)" in true|1) ;; *) kind=oops ;; esac   # pressing Esc is not a mistake
+    case "$(field is_interrupt)" in
+      true|1) ;;                                             # pressing Esc is not a mistake
+      *)
+        # You said no to a tool (or it wasn't allowed): a shrug, not a wince.
+        case "$(field error | tr 'A-Z' 'a-z' | head -c 400)" in
+          *"doesn't want to proceed"*|*"was rejected"*|*"permission"*"denied"*|*"denied"*"permission"*) kind=denied ;;
+          *) kind=oops ;;
+        esac
+        ;;
+    esac
     ;;
   PostToolUse)
     if [ "$tool" = "Bash" ]; then
@@ -114,7 +150,8 @@ case "$event" in
           if (a == "git") {
             j = k + 1
             while (j <= n && w[j] ~ /^-/) { if (w[j] == "-C" || w[j] == "-c") j++; j++ }
-            return (w[j] == "commit" && seg !~ /--dry-run/) ? "commit" : ""
+            if (seg ~ /--dry-run/) return ""
+            return w[j] == "commit" ? "commit" : (w[j] == "push" ? "push" : "")
           }
           if (a ~ /^(pytest|py\.test|jest|vitest|rspec|mocha|phpunit)$/) return "tests"
           if (a ~ /^python[0-9.]*$/ && b == "-m" && w[k + 2] ~ /^(pytest|unittest)$/) return "tests"
@@ -131,7 +168,8 @@ case "$event" in
         END {
           gsub(/&&|\|\||;|\|/, "\n", s)
           n = split(s, segs, "\n"); r = ""
-          for (i = 1; i <= n; i++) { c = cls(segs[i]); if (c == "commit") { print c; exit } if (c != "") r = c }
+          # A push beats a commit (commit && push is one happy moment), and both beat tests.
+          for (i = 1; i <= n; i++) { c = cls(segs[i]); if (c == "push") r = c; else if (c == "commit" && r != "push") r = c; else if (c != "" && r == "") r = c }
           print r
         }')
     fi
@@ -139,7 +177,16 @@ case "$event" in
 esac
 if [ -n "$kind" ]; then
   mkdir -p "$events" 2>/dev/null
-  printf '%s %s\n' "$kind" "$now" > "$events/$sid.tmp" && mv -f "$events/$sid.tmp" "$events/$sid"
+  # Commits in a row (each within 20 minutes of the last): the third one on is a streak.
+  count=1
+  if [ "$kind" = "commit" ] && [ -f "$events/$sid" ]; then
+    read -r pkind ptime pcount < "$events/$sid"
+    case "$pkind" in commit|streak)
+      [ $((now - ${ptime:-0})) -lt 1200 ] 2>/dev/null && count=$(( ${pcount:-1} + 1 )) ;;
+    esac
+    [ "$count" -ge 3 ] && kind=streak
+  fi
+  printf '%s %s %s\n' "$kind" "$now" "$count" > "$events/$sid.tmp" && mv -f "$events/$sid.tmp" "$events/$sid"
 fi
 
 pstate=""; psince=$now; pwork=$now
@@ -159,5 +206,5 @@ case "$state" in
     ;;
 esac
 
-printf '%s %s %s %s %s\n' "$state" "$since" "$work" "$now" "$tool" > "$f.tmp" && mv -f "$f.tmp" "$f"
+printf '%s %s %s %s %s\n' "$state" "$since" "$work" "$now" "$shown" > "$f.tmp" && mv -f "$f.tmp" "$f"
 exit 0

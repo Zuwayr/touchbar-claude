@@ -58,11 +58,23 @@ While Claude works, the mascot dresses for the job:
 - **Running a command:** types at a little terminal.
 - **Thinking:** looks up, with a thought bubble.
 - **Running a subagent:** a tiny helper hammers alongside it.
+- **Browsing the web:** holds up a spinning globe.
+- **Writing a new file:** scribbles on a sheet of paper with a pencil, line by line.
+- **Planning:** ticks items off a clipboard.
+- **Using an MCP tool:** pushes a plug into a socket, which lights up green.
+- **Building the project** (`npm run build`, `swift build`, `make`, `cargo build` and more): stacks coloured blocks into a tower.
+- **Compacting context:** squashes itself flat like an accordion while papers fly in.
+- **A command running over 30 seconds:** sips a coffee, tapping a foot.
 
 It also reacts when something happens:
 
 - **Committed!** or **Tests passed!**: jumps for joy with sparkles after a successful `git commit` or test run (pytest, npm test, jest, vitest, go test, cargo test, swift test and more).
 - **Oops:** winces `> <` when a tool fails. Pressing Esc doesn't count.
+- **Pushed!** after a `git push`: points at a little rocket as it lifts off.
+- **On a roll!** from the third commit in a row (each within 20 minutes): fireworks.
+- **Okay, not that:** shrugs when you say no to a tool.
+- **Hello!** and **Bye!**: waves when a session starts and when one ends.
+- **After midnight** (until 5): wears a nightcap.
 
 <br>
 
