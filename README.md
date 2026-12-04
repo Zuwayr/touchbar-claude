@@ -9,11 +9,11 @@ This is a fork of [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-cl
 - **Dresses for the job:** a hammer for edits, glasses and a book for reading, a magnifying glass for searches, a terminal for commands, a thought bubble while thinking.
 - **Reacts:** jumps for joy after a commit or passing tests, winces when something fails.
 - **Every session at a glance:** each one gets its own colour and a little buddy on the bar. Tap a buddy, or just switch to its window, and it takes the main stage.
-- **Takes you there:** tapping jumps to the right Terminal tab or VS Code window, even on another Space.
+- **Takes you there:** tapping jumps to the right Terminal, iTerm2 or Ghostty tab, or VS Code window, even on another Space.
 - **Slash commands and stats pages,** plan usage for every session, and a tired or stressed mascot when you're near your limits.
 - **Little moments:** naps, stretch breaks, a morning yawn, petting, and optional sound effects.
 
-Needs a Mac with a Touch Bar and [Claude Code](https://claude.com/claude-code). Works with Claude Code in Terminal, iTerm2, VS Code (its terminal and the Claude Code extension), and the Claude app.
+Needs a Mac with a Touch Bar and [Claude Code](https://claude.com/claude-code). Works with Claude Code in Terminal, iTerm2, Ghostty, VS Code (its terminal and the Claude Code extension), and the Claude app.
 
 <br>
 
@@ -22,6 +22,8 @@ Needs a Mac with a Touch Bar and [Claude Code](https://claude.com/claude-code). 
 #### Ready
 
 <img width="1085" height="30" alt="Touch Bar Shot 2026-11-20 at 5 11 59 PM" src="https://github.com/user-attachments/assets/058f16f5-76c1-4f45-9292-b77e7c42cda8" />
+
+While Claude waits for your prompt, the line shows how full the session's context is and what it has cost so far, like **Ready · 31% context · $2.03**.
 
 <br>
 
@@ -56,11 +58,23 @@ While Claude works, the mascot dresses for the job:
 - **Running a command:** types at a little terminal.
 - **Thinking:** looks up, with a thought bubble.
 - **Running a subagent:** a tiny helper hammers alongside it.
+- **Browsing the web:** holds up a spinning globe.
+- **Writing a new file:** scribbles on a sheet of paper with a pencil, line by line.
+- **Planning:** ticks items off a clipboard.
+- **Using an MCP tool:** pushes a plug into a socket, which lights up green.
+- **Building the project** (`npm run build`, `swift build`, `make`, `cargo build` and more): stacks coloured blocks into a tower.
+- **Compacting context:** squashes itself flat like an accordion while papers fly in.
+- **A command running over 30 seconds:** sips a coffee, tapping a foot.
 
 It also reacts when something happens:
 
 - **Committed!** or **Tests passed!**: jumps for joy with sparkles after a successful `git commit` or test run (pytest, npm test, jest, vitest, go test, cargo test, swift test and more).
 - **Oops:** winces `> <` when a tool fails. Pressing Esc doesn't count.
+- **Pushed!** after a `git push`: points at a little rocket as it lifts off.
+- **On a roll!** from the third commit in a row (each within 20 minutes): fireworks.
+- **Okay, not that:** shrugs when you say no to a tool.
+- **Hello!** and **Bye!**: waves when a session starts and when one ends.
+- **After midnight** (until 5): wears a nightcap.
 
 <br>
 
@@ -70,13 +84,14 @@ With more than one Claude session open:
 
 - **One big mascot, plus buddies.** The big mascot shows one session. Each other session gets a little buddy at the right end of the bar: hammering, shrugging with a **?** when it needs you, hopping when it's done, or dimmed while it waits for a prompt. Up to 4 buddies show at once.
 - **A colour per session.** The first is Claude orange, then blue, green, purple, pink and yellow. To see which terminal is which, look at the bottom of Claude Code: the status line shows a dot in that session's colour, like **● blue**. (Terminal sessions only, since the VS Code extension panel and the Claude app don't run a status line. If you use your own status line, see [Already have a status line?](#already-have-a-status-line).)
+- **Which project?** With more than one session, the bar's text starts with the big mascot's project, like **touchbar-claude · Running a command · 2m**.
 - **Tap a buddy** to jump to that session and make it the big mascot. It stays there until it ends, stepping aside only while another session needs you.
-- **Or just switch windows.** Move to a VS Code, Terminal or iTerm2 window with a Claude session and that session becomes the big mascot. Turn this off with **Follow the window you're in** in the menu.
+- **Or just switch windows.** Move to a VS Code, Terminal, iTerm2 or Ghostty window with a Claude session and that session becomes the big mascot. Turn this off with **Follow the window you're in** in the menu.
 - **Hold a buddy to pin it.** A pinned session stays on the main stage, with a little red pin in the corner, whichever window you switch to or buddy you tap. Holding the big mascot pins the session it's showing, and holding it again unpins; holding another buddy moves the pin. The pin clears when that session ends, and a session that needs you still takes the stage until you've answered.
 
 Where a tap takes you:
 
-- **Terminal and iTerm2:** that session's own window and tab.
+- **Terminal, iTerm2 and Ghostty:** that session's own window and tab.
 - **VS Code** (and Cursor, Windsurf, VSCodium): the window that has that session's project open, even on another Space or in full screen. It can't pick the tab inside the window.
 - **The Claude app:** the app comes to the front.
 
@@ -92,6 +107,10 @@ Where a tap takes you:
 #### Napping
 
 After 2 minutes with nothing happening, the mascot dozes off where it stands. It wakes when Claude gets busy, a session starts or ends, or you tap, hold or pet it.
+
+#### Easy on the battery
+
+The bar only draws as often as what's on it needs: smoothly while Claude works, far less while it waits or naps, and not at all while the display is asleep or the screen is locked.
 
 #### Stretch timer
 
@@ -113,14 +132,31 @@ Off by default. Turn them on from the menu bar icon → **Sound effects**. They 
 
 <br>
 
+## Answer and stop from the bar (•̀ᴗ•́)و
+
+#### Allow or Deny
+
+When Claude asks to run a command, edit a file or use a tool, the bar shows the question, like **Run this? npm install --save-dev vitest**, with **Allow** and **Deny** buttons. Tap one and Claude carries on, without you switching windows.
+
+- **Always** shows up when Claude Code can save the permission as a rule, so it won't ask again for that command. It only adds that rule and never changes your permission mode.
+- Claude Code shows its own dialog at the same time, so you can still answer there. Whichever you answer first wins, and the bar clears.
+- **Deny** tells Claude "The user said no from the Touch Bar." and it moves on.
+- The bar only offers this in sessions you can answer (Terminal, iTerm2, Ghostty, VS Code and the Claude app). `claude -p` runs and scripts are never held up.
+
+#### Stop
+
+While Claude works in Terminal, iTerm2 or Ghostty, a **Stop** button sits on the right. Tap it, then tap the red **Stop?** within 3 seconds, and Touchbar Claude presses Esc in that session. Ghostty and iTerm2 take the key without the window coming forward. In Terminal the tab comes forward first, which needs the Accessibility permission.
+
+<br>
+
 ## Tap and hold (｡- .•)
 
 - **Tap** the bar to jump back to your Claude session.
-- **No session running?** The mascot wanders along the bar on its own. Tap once to see **Tap to start Claude**, then tap again to open Terminal and start `claude` in your home folder.
+- **No session running?** The mascot wanders along the bar on its own. Tap once to see **Tap to start Claude**, then tap again to open a new window and start `claude` in your home folder. It opens in Ghostty if that's where your sessions run, otherwise in Terminal.
 - **Pet** the mascot by dragging a finger back and forth over it while it isn't busy: it smiles, puts on a bow and jumps for joy.
 - **Hold** the bar to see details about the session: model and effort, context, plan usage, cost and project. With more than one session running, holding the mascot itself pins or unpins it instead, so hold the text for details.
 - **Hold a buddy** to pin it to the main stage (see Several sessions above).
-- **Change model or effort:** in that view, tap **MODEL**, choose **Model** or **Effort**, then tap an option. The app types `/model` or `/effort` into the session's Terminal tab (Terminal only, and only while Claude is idle). Claude Code also saves the choice as your default. With no session running, the choice applies to sessions you start from the bar.
+- **Change model or effort:** in that view, tap **MODEL**, choose **Model** or **Effort**, then tap an option. The app types `/model` or `/effort` into the session's tab (Terminal, iTerm2 and Ghostty, and only while Claude is idle). Claude Code also saves the choice as your default. With no session running, the choice applies to sessions you start from the bar.
 
 <br>
 
@@ -144,7 +180,7 @@ On a 13-inch MacBook Pro the Touch Bar is narrower, so the page is shrunk to kee
 
 Most things work everywhere Claude Code runs. The differences:
 
-| | Terminal / iTerm2 | VS Code terminal | VS Code extension panel | Claude app |
+| | Terminal / iTerm2 / Ghostty | VS Code terminal | VS Code extension panel | Claude app |
 |---|:---:|:---:|:---:|:---:|
 | Status, costumes, reactions, buddies, sounds | ✓ | ✓ | ✓ | ✓ |
 | Model, effort, context used, project | ✓ | ✓ | ✓ | ✓ |
@@ -154,7 +190,7 @@ Most things work everywhere Claude Code runs. The differences:
 | Tap jumps to the session | tab | window | window | app |
 | Follow the window you're in | ✓ | ✓ | ✓ | – |
 | / commands page | ✓ | ✓ | ✓ | ✓ |
-| Change model or effort from the bar | Terminal only | – | – | – |
+| Change model or effort from the bar | ✓ | – | – | – |
 
 \* Shared from a terminal session's status line.
 
@@ -179,11 +215,12 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Keep on Touch Bar:** brings the bar back on every status change.
 - **Pop up when status changes:** brings the bar back when Claude needs you or finishes.
 - **Sound effects:** plays a sound when Claude needs you, finishes, commits, passes tests or hits an error.
+- **Do not disturb:** for 1 hour, 3 hours, until tomorrow morning, or until you turn it off. No sounds, and the bar doesn't pop up by itself. Handy for screen sharing and meetings.
 - **Follow the window you're in:** on by default. Switching to a window with a Claude session makes it the big mascot.
 - **Run slash commands right away:** presses Return after typing a command from the / page.
 - **Only while Claude is running:** on by default. The bar, the Control Strip mascot and this icon hide a few seconds after the Claude app and every Claude Code session have quit, and come back when one starts.
 - **Cancel stretch timer:** shown only while a timer runs.
-- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops and Several sessions.
+- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question and the Stop button.
 - **Quit Touchbar Claude**
 
 <br>
@@ -271,7 +308,7 @@ Thanks to [@TheIrrelevant](https://github.com/TheIrrelevant) for the tip!
 macOS asks for these the first time a feature needs them:
 
 - **Accessibility** (System Settings → Privacy & Security → Accessibility): to switch to the right VS Code window, follow the window you're in, and type slash commands. If a tap stops switching windows after you allowed it, remove Touchbar Claude from that list with **−** and tap a buddy again to be asked afresh.
-- **Automation → Terminal** (or iTerm2): to bring a session's tab forward and to type `/model` or `/effort`. Click **Allow** when asked.
+- **Automation → Terminal** (or iTerm2, or Ghostty): to bring a session's tab forward and to type `/model` or `/effort`. Click **Allow** when asked.
 
 <img width="307" height="233" alt="image" src="https://github.com/user-attachments/assets/55aa0922-937b-41c1-bb30-450b2f58749b" />
 
@@ -283,8 +320,8 @@ So that macOS remembers these across rebuilds, the installer creates a local, se
 
 You only need to install once. After that:
 
-- **Start it** (for example after restarting your Mac): `open "build/Touchbar Claude.app"`
-- **After changing the code:** `./build.sh`, then quit Touchbar Claude from its menu bar icon and open it again
+- **Start it** (for example after restarting your Mac): `open ~/Applications/"Touchbar Claude.app"`, or find it in Spotlight
+- **After changing the code:** run `./install.sh` again. It rebuilds, reinstalls and restarts it
 - **Preview an animation:** menu bar icon → Preview animation
 - **Stop it:** menu bar icon → Quit Touchbar Claude
 
