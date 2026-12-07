@@ -5,7 +5,8 @@
 #   event: the hook event's name. Passing it saves parsing it out of the input.
 # Writes ~/.claude/claudebar/sessions/<session_id> as: state since workStart updated tool running
 #   running: 1 between a tool's PreToolUse and its PostToolUse (the tool is still going), else 0.
-# Must stay silent on stdout (UserPromptSubmit output would be added to the prompt).
+# Must stay silent on stdout (UserPromptSubmit output would be added to the prompt), except for
+# PermissionRequest, whose answer from the Touch Bar (Allow, Always, Deny) goes back on stdout.
 #
 # This runs before and after every tool call, so it is kept cheap: each value is parsed out of the
 # input only when it's needed, and the session's details (meta) are only refreshed when a session
@@ -39,7 +40,7 @@ if [ "$state" = "end" ]; then
       printf 'bye %s\n' "$(date +%s)" > "$events/_bye.tmp" && mv -f "$events/_bye.tmp" "$events/_bye"
     fi ;;
   esac
-  rm -f "$f" "$meta/$sid" "$events/$sid" "$base/colors/$sid"
+  rm -f "$f" "$meta/$sid" "$events/$sid" "$base/colors/$sid" "$base/requests/$sid"
   exit 0
 fi
 
@@ -52,9 +53,20 @@ if [ "$state" = "interrupted" ]; then
   state=idle
 fi
 
+# Asking for permission: the Touch Bar offers Allow / Deny while Claude Code shows its own dialog
+# (both are up at once; whichever answers first wins). Only in sessions someone can answer: a
+# `claude -p` run (sdk-*) would otherwise sit here waiting.
+if [ "$event" = "PermissionRequest" ]; then
+  case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in cli|claude-vscode|claude-desktop) ;; *) exit 0 ;; esac
+  # A question for you (AskUserQuestion) or a plan to approve (ExitPlanMode) isn't a yes/no: "Allow"
+  # from the bar would skip it unanswered. Leave those to Claude Code's own dialog.
+  case "$(field tool_name)" in AskUserQuestion|ExitPlanMode) exit 0 ;; esac
+  state=waiting
+fi
+
 tool=""
 case "$event" in
-  PreToolUse|PostToolUse|PostToolUseFailure) tool=$(field tool_name | tr -cd 'A-Za-z0-9_.-') ;;
+  PreToolUse|PostToolUse|PostToolUseFailure|PermissionRequest) tool=$(field tool_name | tr -cd 'A-Za-z0-9_.-') ;;
   PreCompact) tool=Compact ;;                      # compacting the context: its own animation
 esac
 shown=$tool                                        # the tool as the app sees it
@@ -144,7 +156,7 @@ case "$event" in
         # You said no to a tool (or a permission rule did): a shrug, not a wince. Only Claude Code's own
         # wording counts; a shell's "Permission denied" or a rejected git push is an ordinary failure.
         case "$(field error | head -c 400 | sed 's/^[Ee]rror: *//')" in
-          "The user doesn't want to proceed"*|"Permission to use "*" has been denied"*) kind=denied ;;
+          "The user doesn't want to proceed"*|"Permission to use "*" has been denied"*|"The user said no from the Touch Bar"*) kind=denied ;;
           *) kind=oops ;;
         esac
         ;;
@@ -218,7 +230,80 @@ case "$state" in
     ;;
 esac
 
+# The question for the bar, in requests/<session_id>: id, tool, what it wants to do (one line),
+# and the "always allow" rules Claude Code suggests (JSON, or empty). Written before the session
+# turns "waiting", so the bar never shows "Needs you" without the question.
+if [ "$event" = "PermissionRequest" ]; then
+  req="$base/requests"
+  mkdir -p "$req" 2>/dev/null
+  id="$now.$$"
+  case "$tool" in
+    Bash) what=$(field tool_input.command) ;;
+    Edit|MultiEdit|Write|NotebookEdit|Read) what=$(field tool_input.file_path); [ -n "$what" ] || what=$(field tool_input.notebook_path); what=${what##*/} ;;
+    WebFetch) what=$(field tool_input.url) ;;
+    WebSearch) what=$(field tool_input.query) ;;
+    *) what=$(field tool_input.description) ;;
+  esac
+  what=$(printf '%s' "$what" | tr '\n\t\r' '   ' | cut -c1-240)
+  # Only rules that allow something: never a suggestion that switches the whole permission mode.
+  rules=$(printf '%s' "$input" | /usr/bin/python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin).get("permission_suggestions") or []
+    r = [x for x in s if isinstance(x, dict) and x.get("type") == "addRules" and x.get("behavior") == "allow"]
+    print(json.dumps(r) if r else "")
+except Exception:
+    pass' 2>/dev/null)
+  printf '%s\n%s\n%s\n%s\n' "$id" "$tool" "$what" "$rules" > "$req/$sid.tmp" && mv -f "$req/$sid.tmp" "$req/$sid"
+fi
+
 running=0
 [ "$event" = "PreToolUse" ] && running=1
 printf '%s %s %s %s %s %s\n' "$state" "$since" "$work" "$now" "${shown:--}" "$running" > "$f.tmp" && mv -f "$f.tmp" "$f"
+[ "$event" = "PermissionRequest" ] || exit 0
+
+# Wait for an answer from the bar (answers/<session_id>.<id>: allow | always | deny). Stop waiting,
+# without an answer, once the question is gone: answered in Claude Code (the next hook moves the
+# session on from "waiting"), replaced by a newer one, or withdrawn by the app; or after 9 minutes.
+ans="$req/$sid.$id.answer"
+# Answered in Claude Code's own dialog, Claude Code may kill this hook before the loop sees it: clear
+# the question then too, so the bar doesn't keep offering Allow / Deny for the rest of the tool's run.
+cleanup() {
+  rm -f "$ans"
+  read -r rid < "$req/$sid" 2>/dev/null && [ "$rid" = "$id" ] && rm -f "$req/$sid"
+}
+gone() {
+  cleanup
+  read -r cur _r < "$f" 2>/dev/null && [ "$cur" = "waiting" ] &&
+    printf 'working %s %s %s %s 0\n' "$now" "$work" "$(date +%s)" "${shown:--}" > "$f.tmp" && mv -f "$f.tmp" "$f"
+  exit 0
+}
+trap gone HUP INT TERM PIPE
+a=""; n=0
+while [ $n -lt 2700 ]; do
+  if [ -f "$ans" ]; then read -r a < "$ans"; break; fi
+  kill -0 "$PPID" 2>/dev/null || break                 # Claude Code itself has quit
+  read -r cur _r < "$f" 2>/dev/null || cur=""
+  [ "$cur" = "waiting" ] || break
+  if ! read -r rid < "$req/$sid" 2>/dev/null; then
+    # Withdrawn by the app: you pressed Esc in Claude Code, which runs no hook after it.
+    printf 'idle %s %s %s - 0\n' "$now" "$now" "$(date +%s)" > "$f.tmp" && mv -f "$f.tmp" "$f"
+    break
+  fi
+  [ "$rid" = "$id" ] || break
+  sleep 0.2
+  n=$((n + 1))
+done
+trap - HUP INT TERM PIPE
+cleanup
+
+out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":'
+case "$a" in
+  allow)  printf '%s{"behavior":"allow"}}}\n' "$out" ;;
+  always) if [ -n "$rules" ]; then printf '%s{"behavior":"allow","updatedPermissions":%s}}}\n' "$out" "$rules"
+          else printf '%s{"behavior":"allow"}}}\n' "$out"; fi ;;
+  deny)   printf '%s{"behavior":"deny","message":"The user said no from the Touch Bar."}}}\n' "$out" ;;
+esac
+# Answered: Claude carries on (the next hook fills in what it's doing).
+case "$a" in allow|always|deny) printf 'working %s %s %s %s 0\n' "$now" "$work" "$(date +%s)" "${shown:--}" > "$f.tmp" && mv -f "$f.tmp" "$f" ;; esac
 exit 0

@@ -87,8 +87,8 @@ struct AccountUsage {
         for (url, _) in statusFiles(dir) {
             guard let o = json(url), let id = (o["model"] as? [String: Any])?["id"] as? String,
                   !id.contains("[1m]"), SessionDetails.baseModel(id) == base,
-                  let size = (o["context_window"] as? [String: Any])?["context_window_size"] as? Int,
-                  size > 0, tokens <= size else { continue }
+                  let w = o["context_window"] as? [String: Any], let size = Limits.windowSize(w),
+                  tokens <= size else { continue }
             return size
         }
         return nil

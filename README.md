@@ -132,6 +132,23 @@ Off by default. Turn them on from the menu bar icon → **Sound effects**. They 
 
 <br>
 
+## Answer and stop from the bar (•̀ᴗ•́)و
+
+#### Allow or Deny
+
+When Claude asks to run a command, edit a file or use a tool, the bar shows the question, like **Run this? npm install --save-dev vitest**, with **Allow** and **Deny** buttons. Tap one and Claude carries on, without you switching windows.
+
+- **Always** shows up when Claude Code can save the permission as a rule, so it won't ask again for that command. It only adds that rule and never changes your permission mode.
+- Claude Code shows its own dialog at the same time, so you can still answer there. Whichever you answer first wins, and the bar clears.
+- **Deny** tells Claude "The user said no from the Touch Bar." and it moves on.
+- The bar only offers this in sessions you can answer (Terminal, iTerm2, Ghostty, VS Code and the Claude app). `claude -p` runs and scripts are never held up.
+
+#### Stop
+
+While Claude works in Terminal, iTerm2 or Ghostty, a **Stop** button sits on the right. Tap it, then tap the red **Stop?** within 3 seconds, and Touchbar Claude presses Esc in that session. Ghostty and iTerm2 take the key without the window coming forward. In Terminal the tab comes forward first, which needs the Accessibility permission.
+
+<br>
+
 ## Tap and hold (｡- .•)
 
 - **Tap** the bar to jump back to your Claude session.
@@ -203,7 +220,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Run slash commands right away:** presses Return after typing a command from the / page.
 - **Only while Claude is running:** on by default. The bar, the Control Strip mascot and this icon hide a few seconds after the Claude app and every Claude Code session have quit, and come back when one starts.
 - **Cancel stretch timer:** shown only while a timer runs.
-- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops and Several sessions.
+- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question and the Stop button.
 - **Quit Touchbar Claude**
 
 <br>

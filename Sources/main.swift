@@ -166,6 +166,7 @@ final class StatusModel {
         let focus = focusSession.flatMap { f in live.contains { $0.id == f.id } ? f : nil }
         mainId = (focus ?? live.max { $0.updated < $1.updated } ?? focusSession)?.id
         assignColors()
+        refreshControls()
         if let p = preview {
             warning = p.warning
             lastWarningCheck = 0          // go back to the real value as soon as the preview ends
@@ -275,7 +276,7 @@ final class StatusModel {
     }
 
     func startPreview(_ m: Mood, warning: Warning? = nil) {
-        previewTool = nil; previewReaction = nil; buddiesPreview = nil
+        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil
         if m == .waiting { SoundFX.needsYou.play() }
         if m == .done { SoundFX.done.play() }
         preview = (m, warning, CACurrentMediaTime() + (m == .done ? 20 : 12))
@@ -286,7 +287,7 @@ final class StatusModel {
 
     private func endPreview() {
         preview = nil
-        previewTool = nil; previewReaction = nil; buddiesPreview = nil
+        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil
         wake()
     }
 
@@ -310,6 +311,15 @@ final class StatusModel {
     func previewNightcap() {
         startPreview(.idle)
         nightcapPreview = CACurrentMediaTime() + 12
+    }
+
+    /// The permission question or the Stop button, with nothing behind them: taps just play along.
+    private var controlsPreview: Bool?
+    func previewControls(ask: Bool) {
+        startPreview(ask ? .waiting : .working)
+        if !ask { previewTool = .terminal }
+        controlsPreview = ask
+        refreshControls()
     }
 
     func previewBuddies() {
@@ -737,6 +747,115 @@ final class StatusModel {
         return lines
     }
 
+    // MARK: Answering and stopping from the bar
+
+    /// A permission question Claude Code is asking (the hook's requests/<session>), answered with
+    /// Allow, Always or Deny on the bar while the same dialog is up in Claude Code.
+    struct Ask { let sid: String; let id: String; let tool: String; let what: String; let canAlways: Bool }
+    private(set) var ask: Ask?
+    static let requestDir = dir.deletingLastPathComponent().appendingPathComponent("requests")
+
+    static func readAsk(_ sid: String) -> Ask? {
+        guard let text = try? String(contentsOf: requestDir.appendingPathComponent(sid), encoding: .utf8) else { return nil }
+        let l = text.components(separatedBy: "\n")
+        guard l.count >= 3, !l[0].isEmpty else { return nil }
+        // The id is "<time>.<hook pid>". A hook that was killed (you answered in Claude Code) left its
+        // question behind: don't offer buttons nobody is waiting on.
+        if let pid = Int32(l[0].split(separator: ".").last ?? ""), kill(pid, 0) != 0, errno == ESRCH { return nil }
+        return Ask(sid: sid, id: l[0], tool: l[1], what: l[2], canAlways: l.count > 3 && l[3].hasPrefix("["))
+    }
+
+    /// The session Stop would stop and the terminal it runs in (Terminal, iTerm2 or Ghostty only),
+    /// worked out each poll so drawing a frame stays cheap.
+    private var stopTarget: (sid: String, bundle: String)?
+    /// Stop takes two taps: the first turns it into a red "Stop?" for a few seconds.
+    private var stopArmedUntil = 0.0
+    /// A word of feedback after a tap ("Allowed", "Stopping..."), shown in place of the status.
+    private var flash: (title: String, subtitle: String, until: Double)?
+
+    private func refreshControls() {
+        if let asking = controlsPreview {
+            ask = asking ? Ask(sid: "", id: "", tool: "Bash", what: "npm install --save-dev vitest", canAlways: true) : nil
+            stopTarget = asking ? nil : ("", "")
+            return
+        }
+        let main = focusSession
+        ask = preview == nil && mood == .waiting ? main.flatMap { $0.state == "waiting" ? Self.readAsk($0.id) : nil } : nil
+        stopTarget = nil
+        if preview == nil, mood == .working,
+           let s = working.first(where: { $0.id == mainId }) ?? working.max(by: { $0.updated < $1.updated }),
+           let b = Self.hostApp(of: s.id)?.bundleIdentifier, TerminalTyper.canFocus(b) {
+            stopTarget = (s.id, b)
+        }
+    }
+
+    /// The buttons to show right now, and the text that goes with a question.
+    private func controls(_ s: inout Scene) {
+        if let f = flash {
+            if CACurrentMediaTime() < f.until { s.title = f.title; s.subtitle = f.subtitle; return } else { flash = nil }
+        }
+        if let a = ask, s.mood == .waiting {
+            s.title = Self.question(for: a.tool)
+            s.subtitle = tagged(a.what.isEmpty ? Self.label(for: a.tool) : a.what)
+            s.buttons = a.canAlways ? [.allow, .always, .deny] : [.allow, .deny]
+            s.buddies = []                         // the buttons need the room
+        } else if stopTarget != nil, s.mood == .working {
+            s.buttons = [CACurrentMediaTime() < stopArmedUntil ? .confirmStop : .stop]
+        }
+    }
+
+    static func question(for tool: String) -> String {
+        switch tool {
+        case "Bash": return "Run this?"
+        case "Edit", "MultiEdit", "NotebookEdit": return "Edit this?"
+        case "Write": return "Write this?"
+        case "Read": return "Read this?"
+        case "WebFetch": return "Open this page?"
+        case "WebSearch": return "Search the web?"
+        default:
+            if tool.hasPrefix("mcp__") { return "Use \(tool.split(separator: "_").last.map(String.init) ?? "this tool")?" }
+            return "Allow \(tool)?"
+        }
+    }
+
+    func press(_ b: BarButton) {
+        wake()
+        switch b {
+        case .allow, .always, .deny:
+            guard let a = ask else { return }
+            if a.sid.isEmpty {                       // a preview: nothing to answer
+                ask = nil; controlsPreview = nil
+                flash = b == .deny ? ("Denied", "Claude was told no", CACurrentMediaTime() + 1.5) : ("Allowed", "Claude carries on", CACurrentMediaTime() + 1.5)
+                return
+            }
+            let word = b == .deny ? "deny" : b == .always ? "always" : "allow"
+            let url = Self.requestDir.appendingPathComponent("\(a.sid).\(a.id).answer")
+            let tmp = Self.requestDir.appendingPathComponent(".\(a.sid).\(a.id).tmp")
+            do {
+                try (word + "\n").write(to: tmp, atomically: false, encoding: .utf8)
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            } catch {
+                try? FileManager.default.moveItem(at: tmp, to: url)
+            }
+            ask = nil
+            flash = b == .deny ? ("Denied", "Claude was told no", CACurrentMediaTime() + 1.5)
+                : b == .always ? ("Allowed", "and it won't ask again for this", CACurrentMediaTime() + 1.5)
+                : ("Allowed", "Claude carries on", CACurrentMediaTime() + 1.2)
+        case .stop:
+            stopArmedUntil = CACurrentMediaTime() + 3
+        case .confirmStop:
+            stopArmedUntil = 0
+            if stopTarget?.sid == "" { flash = ("Stopping...", "Sent Esc to Claude", CACurrentMediaTime() + 1.5); return }
+            guard let t = stopTarget, let pid = Self.claudePid(of: t.sid), let tty = TerminalTyper.tty(of: pid) else {
+                flash = ("Couldn't stop it", "That session's tab wasn't found", CACurrentMediaTime() + 2.5); return
+            }
+            flash = ("Stopping...", "Sent Esc to Claude", CACurrentMediaTime() + 1.5)
+            TerminalTyper.pressEscape(tty: tty, in: t.bundle) { [weak self] error in
+                if let error { self?.flash = ("Couldn't stop it", error, CACurrentMediaTime() + 3) }
+            }
+        }
+    }
+
     // MARK: Interrupts and clean-up
 
     /// Sessions you stopped with Esc: Claude Code runs no Stop hook then, so the session would look
@@ -747,6 +866,19 @@ final class StatusModel {
     private func detectInterrupts(_ now: Double) {
         let wall = Date().timeIntervalSince1970
         var still: Set<String> = []
+        // A permission question you answered with Esc in Claude Code: the transcript ends with the
+        // interruption, and the question is withdrawn (so the hook stops waiting and the bar clears).
+        for s in sessions where s.state == "waiting" && Self.readAsk(s.id) != nil {
+            if let at = interruptChecked[s.id], now - at < 3 { continue }
+            interruptChecked[s.id] = now
+            if let path = Self.metaLines(s.id).first, !path.isEmpty, Self.endsInInterrupt(path) {
+                // Claude Code stops the hook on Esc, so nothing else will move the session on.
+                try? FileManager.default.removeItem(at: Self.requestDir.appendingPathComponent(s.id))
+                let now = Int(wall)
+                try? "idle \(now) \(now) \(now) - 0\n".write(to: Self.dir.appendingPathComponent(s.id), atomically: true, encoding: .utf8)
+                if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].state = "idle" }
+            }
+        }
         for s in sessions where s.state == "working" && wall - s.updated > 4 {
             if interrupted.contains(s.id) { still.insert(s.id); continue }
             if let at = interruptChecked[s.id], now - at < 3 { continue }
@@ -755,7 +887,7 @@ final class StatusModel {
             if let path = lines.first, !path.isEmpty, Self.endsInInterrupt(path) { still.insert(s.id) }
         }
         interrupted = still
-        interruptChecked = interruptChecked.filter { id, _ in sessions.contains { $0.id == id && $0.state == "working" } }
+        interruptChecked = interruptChecked.filter { id, _ in sessions.contains { $0.id == id && ($0.state == "working" || $0.state == "waiting") } }
         for i in sessions.indices where interrupted.contains(sessions[i].id) { sessions[i].state = "idle" }
     }
 
@@ -790,7 +922,7 @@ final class StatusModel {
         lastCleanUp = now
         let base = Self.dir.deletingLastPathComponent(), fm = FileManager.default
         let known = Set(sessions.map(\.id)), cutoff = Date().addingTimeInterval(-12 * 3600)
-        for sub in ["meta", "events", "colors", "status"] {
+        for sub in ["meta", "events", "colors", "status", "requests"] {
             let folder = base.appendingPathComponent(sub)
             for f in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !f.hasPrefix(".") {
                 let sid = f.components(separatedBy: ".").first ?? f
@@ -931,6 +1063,8 @@ final class StatusModel {
             s.color = color(of: mainId)
             s.pinned = locked && mainId == pinned
         }
+        controls(&s)
+        if ask != nil && s.mood == .waiting { return s }
         // Stays put (no strolling) while a prompt, a timer or the end-of-timer stretch is on screen.
         if s.mood == .idle && (stretchEnds != nil || stretchOffer != nil || moment?.kind == .stretch) { s.still = true }
         if let start = napStart {
@@ -1204,6 +1338,8 @@ final class MascotView: NSView {
     func toggleDetails() { picker = nil; notice = nil; detailsUntil = showingDetails ? 0 : CACurrentMediaTime() + 15 }
     private var picker: Picker?
     private var notice: (text: String, until: Double)?
+    /// The Allow / Deny or Stop buttons as last drawn, so a tap can find them.
+    private(set) var buttons: [(button: BarButton, rect: CGRect)] = []
 
     /// A tap in the details view: the model opens the picker, anywhere else goes to Claude.
     func detailsTap(_ x: CGFloat) {
@@ -1324,6 +1460,7 @@ final class MascotView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let c = NSGraphicsContext.current?.cgContext else { return }
         if showingDetails {
+            buttons = []
             Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: model.scene(), compact: true)
             let (d, l) = model.detailInfo()
             if let n = notice, CACurrentMediaTime() < n.until {
@@ -1337,8 +1474,11 @@ final class MascotView: NSView {
             }
         } else {
             picker = nil
-            Renderer.draw(c, bounds: bounds, scene: model.scene(), compact: compact)
+            let scene = model.scene()
+            Renderer.draw(c, bounds: bounds, scene: scene, compact: compact)
             if !compact && model.offeringStretch { StretchPrompt.draw(c, bounds: bounds) }
+            buttons = compact || scene.roaming ? [] : BarButton.layout(scene.buttons, in: bounds, rightInset: Renderer.buddiesWidth(scene.buddies.count))
+            BarButton.draw(c, buttons)
         }
     }
 }
@@ -1440,6 +1580,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             guard let self else { return }
             if self.fullView.showingDetails {
                 self.fullView.detailsTap(x)
+            } else if let b = BarButton.hit(x, in: self.fullView.buttons) {
+                self.model.press(b)
+                self.fullView.needsDisplay = true
             } else if self.model.offeringStretch, let minutes = StretchPrompt.minutes(at: x, in: self.fullView.bounds) {
                 self.model.chooseStretch(minutes: minutes)
             } else if let sid = Renderer.buddy(at: x) {
@@ -1820,7 +1963,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                       [("Committed!", "commit"), ("Tests passed!", "tests"), ("Oops", "oops"),
                        ("Pushed! (rocket)", "push"), ("Commit streak (fireworks)", "streak"), ("Permission denied", "denied"),
                        ("Hello (new session)", "hello"), ("Bye (session ended)", "bye")],
-                      [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies")]] {
+                      [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies")],
+                      [("Permission question (Allow / Deny)", "ask"), ("Stop button", "stop")]] {
             previewMenu.addItem(.separator())
             for (title, key) in group {
                 let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
@@ -1899,6 +2043,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case "hello": model.previewReaction(.hello)
         case "bye": model.previewReaction(.bye)
         case "nightcap": model.previewNightcap()
+        case "ask": model.previewControls(ask: true)
+        case "stop": model.previewControls(ask: false)
         default: model.previewBuddies()
         }
     }
