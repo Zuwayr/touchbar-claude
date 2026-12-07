@@ -78,6 +78,10 @@ It also reacts when something happens:
 - **After midnight** (until 5): wears a nightcap.
 - **6 7!** when a session's context crosses 67%, or Claude finishes in exactly 1m 7s: both hands out, bobbing up and down, with a little 6 and 7 riding on them.
 
+#### Background subagents
+
+When Claude starts subagents in the background and ends its turn, the session keeps working until the last one reports back, in the subagent costume, instead of showing Done. Only the last 4 MB of a long transcript are read the first time, so even a huge session is quick to pick up.
+
 <br>
 
 ## Several sessions (っ◔◡◔)っ
@@ -304,6 +308,8 @@ To have it start on its own every time you log in, run this once instead:
 ./install.sh --login
 ```
 
+Started at login, it also comes back on its own if it ever crashes. **Quit Touchbar Claude** in the menu keeps it closed until you next log in.
+
 Claude Code reads its hooks when a session starts, so sessions that were already open pick up the new ones only after you restart them.
 
 ### Already have a status line?
@@ -381,6 +387,7 @@ This removes the hooks, the status line and the app's data. To also remove the s
 - [Janelle Tan (@nokzon)](https://github.com/nokzon) made [Touchbar Claude](https://github.com/nokzon/touchbar-claude).
 - [@DaliaAbb](https://github.com/DaliaAbb) added tap to start, the roaming and napping mascot, tired and stressed moods, petting, the stretch timer, the morning yawn and model and effort choices from the bar ([their fork](https://github.com/DaliaAbb/touchbar-claude)).
 - [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
+- [@Varun1102](https://github.com/Varun1102) worked out background subagent tracking, reading only the end of huge transcripts and restarting after a crash ([their fork](https://github.com/Varun1102/touchbar-claude)).
 - [@Zuwayr](https://github.com/Zuwayr) brought these together and added tool costumes, reactions, buddies with session colours, jumping to and following sessions across Terminal and VS Code, and sound effects.
 
 <br>

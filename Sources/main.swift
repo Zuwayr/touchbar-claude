@@ -136,6 +136,7 @@ final class StatusModel {
         sessions = Self.readSessions()
         detectInterrupts(now)
         cleanUp(now)
+        keepBusyForSubagents()
         live = sessions.filter { Self.hostApp(of: $0.id) != nil }
         // Remember the terminal of the session you used last, so "Tap to start Claude" opens that one
         // (with sessions in two terminals, not whichever happened to be checked last).
@@ -668,6 +669,20 @@ final class StatusModel {
     private let readerQueue = DispatchQueue(label: "touchbarclaude.transcripts", qos: .utility)
     private var transcriptDetails: [String: SessionDetails] = [:]
     private var reading: Set<String> = []
+
+    /// Claude Code finishes its turn ("done") while background subagents carry on. Until the last
+    /// one reports back, the session counts as working on them. The transcripts of finished
+    /// sessions are read as they grow (only the new bytes) to know.
+    private func keepBusyForSubagents() {
+        // Working sessions are followed too, so the count is already known the moment Claude stops.
+        for i in sessions.indices where sessions[i].state == "done" || sessions[i].state == "working" {
+            guard let path = Self.metaLines(sessions[i].id).first, !path.isEmpty,
+                  let n = transcriptInfo(path)?.runningAgents, n > 0, sessions[i].state == "done" else { continue }
+            sessions[i].state = "working"
+            sessions[i].tool = "Agent"
+            sessions[i].running = true
+        }
+    }
 
     private func transcriptInfo(_ path: String) -> SessionDetails? {
         if !reading.contains(path) {
