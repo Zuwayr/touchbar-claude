@@ -395,8 +395,8 @@ This removes the hooks, the status line and the app's data. To also remove the s
 
 - [Janelle Tan (@nokzon)](https://github.com/nokzon) made [Touchbar Claude](https://github.com/nokzon/touchbar-claude).
 - [@DaliaAbb](https://github.com/DaliaAbb) added tap to start, the roaming and napping mascot, tired and stressed moods, petting, the stretch timer, the morning yawn and model and effort choices from the bar ([their fork](https://github.com/DaliaAbb/touchbar-claude)).
-- [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
 - [@kespeee](https://github.com/kespeee) made the menu bar speech bubbles ([their fork](https://github.com/kespeee/touchbar-claude)).
+- [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
 - [@Zuwayr](https://github.com/Zuwayr) brought these together and added tool costumes, reactions, buddies with session colours, jumping to and following sessions across Terminal and VS Code, and sound effects.
 
 <br>
