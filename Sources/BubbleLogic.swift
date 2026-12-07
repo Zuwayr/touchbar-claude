@@ -78,7 +78,7 @@ func bubbleDetail(kind: NeedKind, note: String) -> String {
         case .done: note = "Waiting for your next instruction"
         case .plan: note = "Review it in Claude Code"
         case .question: note = "Answer it in Claude Code"
-        case .permission: note = ""
+        case .permission: note = "Check it in Claude Code"   // a prompt the hook couldn't describe
         }
     }
     return note.count > 140 ? String(note.prefix(140)) + "…" : note

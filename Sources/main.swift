@@ -802,43 +802,43 @@ final class StatusModel {
         return m.count > 4 ? m[4] : ""
     }
 
-    /// The main conversation's records in the last 256 KB of a session's transcript, newest first.
-    /// Read straight from the transcript: nothing of what Claude said is copied anywhere.
-    private static func recentRecords(_ sid: String) -> [[String: Any]] {
-        guard let path = metaLines(sid).first, !path.isEmpty, let fh = FileHandle(forReadingAtPath: path) else { return [] }
+    /// Goes back through the main conversation's records in the last 256 KB of a session's
+    /// transcript, newest first, and returns the first thing `pick` finds; lines older than that
+    /// aren't parsed. Read straight from the transcript: nothing of what Claude said is copied anywhere.
+    private static func latest<T>(_ sid: String, _ pick: ([String: Any]) -> T?) -> T? {
+        guard let path = metaLines(sid).first, !path.isEmpty, let fh = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? fh.close() }
         let size = (try? fh.seekToEnd()) ?? 0
         let chunk: UInt64 = 256 * 1024
         try? fh.seek(toOffset: size > chunk ? size - chunk : 0)
         var lines = fh.readDataToEndOfFile().split(separator: UInt8(ascii: "\n"))
         if size > chunk, !lines.isEmpty { lines.removeFirst() }        // cut off part-way
-        return lines.reversed().compactMap { line in
+        for line in lines.reversed() {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  (o["isSidechain"] as? Bool) != true else { return nil }
-            return o
+                  (o["isSidechain"] as? Bool) != true, o["type"] as? String == "assistant" else { continue }
+            if let found = pick(o) { return found }
         }
+        return nil
     }
 
     /// Claude's last reply in a session, as plain text (for the "done" bubble).
     static func lastReply(_ sid: String) -> String {
-        for o in recentRecords(sid) where o["type"] as? String == "assistant" {
+        latest(sid) { o in
             let content = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
             let text = content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            if !text.isEmpty { return plainReply(text) }
-        }
-        return ""
+            return text.isEmpty ? nil : plainReply(text)
+        } ?? ""
     }
 
     /// The question Claude is asking right now (AskUserQuestion), for the "question" bubble.
     static func pendingQuestion(_ sid: String) -> String {
-        for o in recentRecords(sid) where o["type"] as? String == "assistant" {
+        latest(sid) { o in
             let content = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-            for b in content.reversed() where b["type"] as? String == "tool_use" && b["name"] as? String == "AskUserQuestion" {
-                let qs = (b["input"] as? [String: Any])?["questions"] as? [[String: Any]] ?? []
-                return qs.first?["question"] as? String ?? ""
-            }
-        }
-        return ""
+            guard let b = content.last(where: { $0["type"] as? String == "tool_use" && $0["name"] as? String == "AskUserQuestion" })
+            else { return nil }
+            let qs = (b["input"] as? [String: Any])?["questions"] as? [[String: Any]] ?? []
+            return qs.first?["question"] as? String ?? ""
+        } ?? ""
     }
 
     /// The bubble's second line for a session that needs you.
@@ -2264,9 +2264,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         for e in new {
             let sid = e.sessionId
             if let host = StatusModel.hostApp(of: sid), host.processIdentifier == front { continue }
-            // Claude's last words reach the transcript around the time the Stop hook runs: give
+            // Claude's last words reach the transcript around the time the Stop hook runs, and a
+            // permission prompt's details can land just after the session turns "waiting": give
             // them a moment before reading.
-            let wait = e.kind == .done ? 0.6 : 0
+            let wait = e.kind == .done ? 0.6 : 0.3
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                 guard let self, let bubbles = self.bubbles else { return }
                 bubbles.show(sessionId: sid, kind: e.kind,
@@ -2281,7 +2282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     /// The menu bar mascot hops twice as a bubble pops out of it (not with Reduce Motion).
     private func hop() {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let offsets: [CGFloat] = [0, 2, 3, 2, 0, 1.5, 1, 0]
+        let offsets: [CGFloat] = [0, 1.5, 2, 1.5, 0, 1, 0.5, 0]
         for (i, dy) in offsets.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.7 / 8) { [weak self] in
                 self?.statusItem.button?.image = Self.menuIcon(hop: dy)
@@ -2365,11 +2366,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         model.startPreview(.idle, warning: w)
     }
 
-    /// 22 pt tall with the mascot in the lower 18 pt, so it has room to hop when a bubble pops out.
+    /// 22 pt tall with the 18 pt mascot centred (where it sat in the old 18 pt icon), so it has
+    /// 2 pt of room to hop when a bubble pops out.
     private static func menuIcon(hop: CGFloat = 0) -> NSImage {
         let img = NSImage(size: NSSize(width: 26, height: 22), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
-            Renderer.draw(c, bounds: NSRect(x: 0, y: 4 - hop, width: r.width, height: 18), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
+            Renderer.draw(c, bounds: NSRect(x: 0, y: 2 - hop, width: r.width, height: 18), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
             return true
         }
         return img
