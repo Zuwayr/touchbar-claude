@@ -96,6 +96,7 @@ struct Scene {
     var pinned = false               // locked on the main stage: shows a pin badge
     var nightcap = false             // working past midnight
     var buttons: [BarButton] = []    // Allow / Deny, or Stop: drawn by the view, left of the buddies
+    var typing: Double = 0           // 0...1: you're typing in Claude's window (the coder types along)
 }
 
 // MARK: - Geometry & palette
@@ -756,7 +757,10 @@ enum Renderer {
     private static var idleX: CGFloat = 0
 
     /// Draws the scene into `bounds` of a flipped view.
-    static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool) {
+    /// Room kept clear on the right of the Status page: the coder's corner, and the tree in winter.
+    static var rightReserve: CGFloat { (Me.enabled ? Me.room + 2 : 0) + (isWinter ? treeRoom : 0) }
+
+    static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool, snow: Bool = true) {
         let s0 = bounds.height / G.viewUnits
         let top = viewTop(scene)
         let s = bounds.height / (G.ground + 3 - top)
@@ -764,14 +768,15 @@ enum Renderer {
         let x0: CGFloat = (compact ? bounds.minX + 2 + 10 * s0 : bounds.minX + 8 + 22 * s0) + keepCentre
 
         // Room to the right of home, leaving space for the mascot itself.
-        let roamSpan = max(0, (bounds.maxX - x0) / s - 125)
+        let reserve = compact ? 0 : rightReserve
+        let roamSpan = max(0, (bounds.maxX - reserve - x0) / s - 125)
 
-        let buddyArea = compact ? 0 : buddiesWidth(scene.buddies.count)
+        let buddyArea = compact ? 0 : buddiesWidth(scene.buddies.count) + reserve
         if !compact && !scene.roaming && !(scene.slideFrom > 0 && scene.t < slideTime) {
             drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6 - buddyArea - BarButton.width(scene.buttons), bounds: bounds)
         }
         nightcap = false                           // the buddies never wear the big mascot's nightcap
-        if !compact { drawBuddies(c, bounds: bounds, scene.buddies) }
+        if !compact { drawBuddies(c, bounds: bounds, scene.buddies, rightInset: reserve) }
         if !compact && scene.pinned { drawPinBadge(c, at: CGPoint(x: bounds.minX + 2, y: bounds.minY + 2)) }
 
         c.saveGState()
@@ -785,6 +790,140 @@ enum Renderer {
         C.clay = SessionColor.cg(0)
         c.restoreGState()
         if !compact && scene.mood == .idle { mascotCentre = x0 + (idleX + G.body.midX) * s }
+
+        // The coder on the right (Status page only, not the small mascots).
+        if !compact && Me.enabled { Me.draw(c, bounds: bounds, scene: scene, t: Me.clock()) }
+        // The small mascots (tray, page icons) get a light dusting, not the whole snowbank.
+        if snow && isWinter { drawSnow(c, bounds: bounds, t: CACurrentMediaTime(), light: compact) }
+    }
+
+    // MARK: Snow (from @stsak19's fork)
+
+    /// White pixel flakes drifting down across the whole bar, and a lumpy snowbank along the bottom
+    /// that the mascot's feet sink into. Drawn in view points (the bar is 30 pt tall, 2 px per pt).
+    /// Snow and the tree come out every year from 1 December to 19 January.
+    /// `defaults write com.touchbarclaude.app winter -bool YES/NO` forces it on or off.
+    static var isWinter: Bool {
+        if let forced = UserDefaults.standard.object(forKey: "winter") as? Bool { return forced }
+        let d = Calendar.current.dateComponents([.month, .day], from: Date())
+        return d.month == 12 || (d.month == 1 && (d.day ?? 0) <= 19)
+    }
+
+    static let treeRoom: CGFloat = 36           // the tree's corner on the right, kept clear of text
+    private static let treeGlyph = [
+        "........*........",
+        "......*****......",
+        ".......***.......",
+        "......**.**......",
+        "........#........",
+        ".......###.......",
+        "......#o###......",
+        ".......###.......",
+        "......####o#.....",
+        ".....#o######....",
+        "....#####o####...",
+        "......#####......",
+        ".....o#######....",
+        "....#####o####...",
+        "...#o#########...",
+        "..#######o##o###.",
+        ".....#######.....",
+        "....##o#######...",
+        "...#######o####..",
+        "..#o####o######o.",
+        ".######o####o###.",
+        "#o#########o####o",
+        ".......TTT.......",
+        ".......TTT.......",
+    ]
+    private static let treeLight = rgb(0x3E9B4F), treeDark = rgb(0x24703A), trunk = rgb(0x7A4B2E)
+    private static let bulbs = [rgb(0xFF5A4E), rgb(0xF2C14E), rgb(0x6FB7E8), rgb(0xE86FA8)]
+
+    /// A little pixel Christmas tree in the right corner: twinkling baubles and a glowing star.
+    private static func drawTree(_ c: CGContext, bounds: CGRect, t: Double) {
+        let px: CGFloat = 1
+        let cols = CGFloat(treeGlyph[0].count)
+        let x0 = (bounds.maxX - treeRoom / 2 - cols * px / 2).rounded()
+        let y0 = bounds.maxY - CGFloat(treeGlyph.count) * px - 0.5   // trunk sinks into the snow
+        let mid = Int(cols) / 2
+        var bulb = 0
+        for (r, row) in treeGlyph.enumerated() {
+            for (col, ch) in row.enumerated() where ch != "." {
+                let rect = CGRect(x: x0 + CGFloat(col) * px, y: y0 + CGFloat(r) * px, width: px, height: px)
+                switch ch {
+                case "*":
+                    let glow = 0.85 + 0.15 * sin(t * 3)
+                    c.setFillColor(C.gold.copy(alpha: CGFloat(glow)) ?? C.gold)
+                case "T": c.setFillColor(trunk)
+                case "o":
+                    let i = bulb; bulb += 1
+                    let on = sin(t * 2.2 + Double(i) * 1.7) > -0.3      // each bauble blinks on its own beat
+                    let colr = bulbs[i % bulbs.count]
+                    c.setFillColor(on ? colr : (colr.copy(alpha: 0.35) ?? colr))
+                default: c.setFillColor(col > mid ? treeDark : treeLight)  // shade the right side
+                }
+                c.fill(rect)
+            }
+        }
+    }
+
+    private static func drawSnow(_ c: CGContext, bounds: CGRect, t: Double, light: Bool = false) {
+        let px: CGFloat = 1                                  // one snow "pixel": 2 screen pixels
+        func snap(_ v: CGFloat) -> CGFloat { (v / px).rounded(.down) * px }
+        c.saveGState()
+        c.clip(to: bounds)
+
+        // Flakes: each has its own column, speed, size and sway, all fixed by its index.
+        let count = max(6, Int(bounds.width / 9))
+        for i in 0..<count {
+            var rng = SnowRNG(i &* 7919 &+ 17)
+            let x0 = CGFloat(rng.next()) * bounds.width
+            let speed = 4 + 6 * rng.next()                   // pt per second
+            let size: CGFloat = rng.next() < 0.25 ? 2 : 1
+            let sway = 1 + 2.5 * rng.next(), freq = 0.6 + 0.9 * rng.next(), ph = rng.next() * 6.3
+            let span = Double(bounds.height + 4)
+            let y = bounds.minY - 2 + CGFloat(fmod(t * speed + rng.next() * span, span))
+            var x = x0 + CGFloat(sin(t * freq + ph)) * CGFloat(sway)
+            x = fmod(x + bounds.width, bounds.width) + bounds.minX
+            let alpha = size > 1 ? 0.95 : 0.55 + 0.35 * rng.next()
+            c.setFillColor(CGColor(gray: 1, alpha: CGFloat(alpha)))
+            c.fill(CGRect(x: snap(x), y: snap(y), width: size, height: size))
+        }
+
+        if !light { drawTree(c, bounds: bounds, t: t) }   // behind the bank, in front of nothing else
+
+        // Snowbank: a few overlapping waves plus two big drifts, so it's uneven and lopsided.
+        let w = bounds.width
+        func height(_ x: CGFloat) -> CGFloat {
+            let u = Double(x)
+            var h = 3.0 + 1.2 * sin(u * 0.043 + 1.3) + 0.8 * sin(u * 0.117 + 0.4) + 0.5 * sin(u * 0.29 + 2.1)
+            h += 4.0 * exp(-pow((u - Double(w) + Double(treeRoom) / 2 + 6) / 40, 2))   // a deep drift round the tree
+            h += 2.5 * exp(-pow((u - 10) / 26, 2))                       // a smaller one at the left edge
+            h += 1.2 * exp(-pow((u - Double(w) * 0.5) / 60, 2))
+            return light ? 1 : max(1, CGFloat(h))
+        }
+        let col: CGFloat = 2
+        var x: CGFloat = 0
+        while x < w {
+            let h = snap(height(x + col / 2))
+            let top = bounds.maxY - h
+            c.setFillColor(CGColor(srgbRed: 0.80, green: 0.86, blue: 0.95, alpha: 1))   // bluish shade inside
+            c.fill(CGRect(x: bounds.minX + x, y: top + 1, width: col, height: h))
+            c.setFillColor(CGColor(gray: 1, alpha: 1))                                 // bright crust on top
+            c.fill(CGRect(x: bounds.minX + x, y: top, width: col, height: min(h, 1.5)))
+            x += col
+        }
+        // A little sparkle now and then on the crust.
+        let n = Int(w / 40)
+        for i in 0..<n {
+            var rng = SnowRNG(i &* 131 &+ 3)
+            let sx = CGFloat(rng.next()) * w
+            let tw = sin(t * (1.5 + rng.next() * 2) + rng.next() * 6.3)
+            guard tw > 0.85 else { continue }
+            c.setFillColor(CGColor(srgbRed: 0.85, green: 0.95, blue: 1, alpha: CGFloat((tw - 0.85) / 0.15)))
+            c.fill(CGRect(x: bounds.minX + snap(sx), y: bounds.maxY - snap(height(sx)) - 1, width: 1, height: 1))
+        }
+        c.restoreGState()
     }
 
     private static let slideTime = 0.4
@@ -1848,10 +1987,10 @@ enum Renderer {
         buddyHits.first { x >= $0.minX && x < $0.maxX }?.id
     }
 
-    private static func drawBuddies(_ c: CGContext, bounds: CGRect, _ buddies: [Buddy]) {
+    private static func drawBuddies(_ c: CGContext, bounds: CGRect, _ buddies: [Buddy], rightInset: CGFloat) {
         buddyHits = []
         guard !buddies.isEmpty else { return }
-        let start = bounds.maxX - 4 - CGFloat(buddies.count) * buddySlot
+        let start = bounds.maxX - rightInset - 4 - CGFloat(buddies.count) * buddySlot
         c.setFillColor(CGColor(gray: 1, alpha: 0.15))
         c.fill(CGRect(x: start - 5, y: bounds.minY + 5, width: 1, height: bounds.height - 10))
         let s = buddyScale
@@ -1914,5 +2053,15 @@ enum Renderer {
         let subX = x + titleCol + 10
         sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+}
+
+/// A small fixed-seed random sequence, so each snowflake keeps its own path from frame to frame.
+private struct SnowRNG {
+    var s: UInt64
+    init(_ seed: Int) { s = UInt64(truncatingIfNeeded: seed &* 2654435761 &+ 1013904223) | 1 }
+    mutating func next() -> Double {
+        s = s &* 6364136223846793005 &+ 1442695040888963407
+        return Double((s >> 33) & 0xFFFFFF) / Double(0xFFFFFF)
     }
 }
