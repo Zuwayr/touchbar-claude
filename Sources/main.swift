@@ -93,6 +93,8 @@ final class StatusModel {
     var offeringStretch: Bool { stretchOffer != nil }
     var stretchRunning: Bool { stretchEnds != nil }
     var onMoodChange: ((Mood) -> Void)?
+    /// Called each time the session files have been read again (every ~0.4 s).
+    var onPoll: (() -> Void)?
     /// Sessions whose process is still running.
     private var live: [Session] = []
     /// The latest reaction-worthy moment per session (from the hook's events folder), and the
@@ -176,6 +178,7 @@ final class StatusModel {
             warning = currentWarning()
         }
         if preview == nil { updateNap(now) }
+        onPoll?()
     }
 
     private func updateMoments(_ now: Double) {
@@ -791,6 +794,66 @@ final class StatusModel {
     private(set) var ask: Ask?
     static let requestDir = dir.deletingLastPathComponent().appendingPathComponent("requests")
 
+    // MARK: For the menu bar bubbles
+
+    /// The project the hook recorded for a session, or "".
+    static func project(of sid: String) -> String {
+        let m = metaLines(sid)
+        return m.count > 4 ? m[4] : ""
+    }
+
+    /// The main conversation's records in the last 256 KB of a session's transcript, newest first.
+    /// Read straight from the transcript: nothing of what Claude said is copied anywhere.
+    private static func recentRecords(_ sid: String) -> [[String: Any]] {
+        guard let path = metaLines(sid).first, !path.isEmpty, let fh = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        let chunk: UInt64 = 256 * 1024
+        try? fh.seek(toOffset: size > chunk ? size - chunk : 0)
+        var lines = fh.readDataToEndOfFile().split(separator: UInt8(ascii: "\n"))
+        if size > chunk, !lines.isEmpty { lines.removeFirst() }        // cut off part-way
+        return lines.reversed().compactMap { line in
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  (o["isSidechain"] as? Bool) != true else { return nil }
+            return o
+        }
+    }
+
+    /// Claude's last reply in a session, as plain text (for the "done" bubble).
+    static func lastReply(_ sid: String) -> String {
+        for o in recentRecords(sid) where o["type"] as? String == "assistant" {
+            let content = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            let text = content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            if !text.isEmpty { return plainReply(text) }
+        }
+        return ""
+    }
+
+    /// The question Claude is asking right now (AskUserQuestion), for the "question" bubble.
+    static func pendingQuestion(_ sid: String) -> String {
+        for o in recentRecords(sid) where o["type"] as? String == "assistant" {
+            let content = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            for b in content.reversed() where b["type"] as? String == "tool_use" && b["name"] as? String == "AskUserQuestion" {
+                let qs = (b["input"] as? [String: Any])?["questions"] as? [[String: Any]] ?? []
+                return qs.first?["question"] as? String ?? ""
+            }
+        }
+        return ""
+    }
+
+    /// The bubble's second line for a session that needs you.
+    static func bubbleNote(_ kind: NeedKind, sid: String) -> String {
+        switch kind {
+        case .permission:
+            guard let a = readAsk(sid) else { return "" }
+            let q = question(for: a.tool)
+            return a.what.isEmpty ? q : String(q.dropLast()) + ": " + a.what     // "Run this: npm test"
+        case .question: return pendingQuestion(sid)
+        case .plan: return ""
+        case .done: return lastReply(sid)
+        }
+    }
+
     static func readAsk(_ sid: String) -> Ask? {
         guard let text = try? String(contentsOf: requestDir.appendingPathComponent(sid), encoding: .utf8) else { return nil }
         let l = text.components(separatedBy: "\n")
@@ -978,7 +1041,7 @@ final class StatusModel {
     }
 
     /// The app hosting a session, or nil if that session's process has exited.
-    private static func hostApp(of sid: String) -> NSRunningApplication? {
+    static func hostApp(of sid: String) -> NSRunningApplication? {
         guard let claude = claudePid(of: sid) else { return nil }
         let lines = metaLines(sid)
         if let app = guiApp(above: claude) { return app }
@@ -1617,6 +1680,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     var statusItem: NSStatusItem!
     var timer: Timer?
     let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let needs = NeedTracker()
+    private var bubbles: BubbleController?
+
+    /// Speech bubbles under the menu bar mascot when a session needs you or finishes a long turn.
+    var showBubbles: Bool {
+        get { UserDefaults.standard.object(forKey: "showBubbles") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showBubbles") }
+    }
     let stretchItem = NSMenuItem(title: "Cancel stretch timer", action: nil, keyEquivalent: "")
     let dndItem = NSMenuItem(title: "Do not disturb", action: nil, keyEquivalent: "")
     let dndOff = NSMenuItem(title: "Turn off", action: nil, keyEquivalent: "")
@@ -1710,7 +1781,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         PrivateTouchBar.setControlStripPresence(trayId, true)
         PrivateTouchBar.showCloseBox(false)   // no ✕: hide the bar from the menu bar icon instead
 
+        PixelFont.register()
         setupMenuBar()
+        bubbles = BubbleController(statusItem: statusItem)
+        model.onPoll = { [weak self] in self?.checkNeeds() }
 
         model.watchTyping()
         model.onMoodChange = { [weak self] m in
@@ -2015,6 +2089,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let sound = menu.addItem(withTitle: "Sound effects", action: #selector(toggleSound(_:)), keyEquivalent: "")
         sound.target = self
         sound.state = SoundFX.enabled ? .on : .off
+        let bubbleItem = menu.addItem(withTitle: "Speech bubbles", action: #selector(toggleBubbles(_:)), keyEquivalent: "")
+        bubbleItem.target = self
+        bubbleItem.state = showBubbles ? .on : .off
         let coder = menu.addItem(withTitle: "Pixel coder", action: #selector(toggleCoder(_:)), keyEquivalent: "")
         coder.target = self
         coder.state = Me.enabled ? .on : .off
@@ -2090,6 +2167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                 it.representedObject = key
             }
         }
+        previewMenu.addItem(.separator())
+        previewMenu.addItem(withTitle: "Speech bubbles", action: #selector(previewBubbles), keyEquivalent: "").target = self
         let p = menu.addItem(withTitle: "Preview animation", action: nil, keyEquivalent: "")
         menu.setSubmenu(previewMenu, for: p)
         menu.addItem(.separator())
@@ -2146,6 +2225,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     @objc private func toggleRun(_ sender: NSMenuItem) {
         runCommands.toggle()
         sender.state = runCommands ? .on : .off
+    }
+
+    /// One bubble of each kind, a moment apart, after the menu has closed.
+    @objc private func previewBubbles() {
+        let samples: [(NeedKind, String, Double)] = [
+            (.permission, "Run this: npm test", 0), (.question, "Which database should the cache use?", 0),
+            (.plan, "", 0), (.done, "I fixed the failing test and added a check for empty input. All 42 tests pass.", 154),
+        ]
+        for (i, (kind, note, took)) in samples.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4 + Double(i) * 0.9) { [weak self] in
+                self?.bubbles?.show(sessionId: "preview-\(i)", kind: kind,
+                                    copy: bubbleCopy(kind: kind, project: "my-project", duration: took),
+                                    detail: bubbleDetail(kind: kind, note: note), onClick: {})
+                self?.hop()
+            }
+        }
+    }
+
+    @objc private func toggleBubbles(_ sender: NSMenuItem) {
+        showBubbles.toggle()
+        sender.state = showBubbles ? .on : .off
+    }
+
+    // MARK: Menu bar bubbles
+
+    /// A bubble for each session that has just started needing you (a permission prompt, a question,
+    /// a plan to check) or finished a long turn; an early fade for one that has moved on. Quiet while
+    /// that session's app is in front, during Do not disturb, and when turned off in the menu.
+    private func checkNeeds() {
+        let snaps = model.sessions.map {
+            SessionSnapshot(id: $0.id, state: $0.state, since: $0.since, workStart: $0.workStart, tool: $0.tool, running: $0.running)
+        }
+        let (new, cleared) = needs.update(snaps)
+        cleared.forEach { bubbles?.dismiss(sessionId: $0) }
+        guard showBubbles, !DoNotDisturb.on, !asleep else { return }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        for e in new {
+            let sid = e.sessionId
+            if let host = StatusModel.hostApp(of: sid), host.processIdentifier == front { continue }
+            // Claude's last words reach the transcript around the time the Stop hook runs: give
+            // them a moment before reading.
+            let wait = e.kind == .done ? 0.6 : 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, let bubbles = self.bubbles else { return }
+                bubbles.show(sessionId: sid, kind: e.kind,
+                             copy: bubbleCopy(kind: e.kind, project: StatusModel.project(of: sid), duration: e.duration),
+                             detail: bubbleDetail(kind: e.kind, note: StatusModel.bubbleNote(e.kind, sid: sid)),
+                             onClick: { [weak self] in self?.model.jump(to: sid) })
+                self.hop()
+            }
+        }
+    }
+
+    /// The menu bar mascot hops twice as a bubble pops out of it (not with Reduce Motion).
+    private func hop() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let offsets: [CGFloat] = [0, 2, 3, 2, 0, 1.5, 1, 0]
+        for (i, dy) in offsets.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.7 / 8) { [weak self] in
+                self?.statusItem.button?.image = Self.menuIcon(hop: dy)
+            }
+        }
     }
 
     @objc private func toggleCoder(_ sender: NSMenuItem) {
@@ -2224,10 +2365,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         model.startPreview(.idle, warning: w)
     }
 
-    private static func menuIcon() -> NSImage {
-        let img = NSImage(size: NSSize(width: 26, height: 18), flipped: true) { r in
+    /// 22 pt tall with the mascot in the lower 18 pt, so it has room to hop when a bubble pops out.
+    private static func menuIcon(hop: CGFloat = 0) -> NSImage {
+        let img = NSImage(size: NSSize(width: 26, height: 22), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
-            Renderer.draw(c, bounds: r.insetBy(dx: 0, dy: 0), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
+            Renderer.draw(c, bounds: NSRect(x: 0, y: 4 - hop, width: r.width, height: 18), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
             return true
         }
         return img

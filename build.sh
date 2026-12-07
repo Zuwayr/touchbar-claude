@@ -4,7 +4,8 @@ set -e
 cd "$(dirname "$0")"
 APP="build/Touchbar Claude.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Resources/* "$APP/Contents/Resources/"   # Pixelify Sans (SIL OFL 1.1) for the menu bar bubbles
 swiftc -O -o "$APP/Contents/MacOS/TouchbarClaude" Sources/*.swift -framework Cocoa
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
