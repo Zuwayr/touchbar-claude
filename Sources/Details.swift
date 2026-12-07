@@ -36,10 +36,12 @@ final class TranscriptReader {
         var offset: UInt64 = 0
         var details = SessionDetails()
         var tail = Data()
-        var agents: Set<String> = []      // subagent tool_use ids still running
+        var agents: [String: Date] = [:]  // subagent tool_use ids still running, and when each started
     }
     /// Transcripts can reach hundreds of MB. The first time, only the latest few MB are read.
     static let firstReadLimit: UInt64 = 4 << 20
+    /// How long a subagent counts as running at most (the bar's own limit for a working session).
+    static let agentGiveUp: TimeInterval = 20 * 60
     /// A background subagent's end: Claude Code reports it with a task notification.
     private static let finishedTask = try! NSRegularExpression(pattern:
         "<tool-use-id>([^<]+)</tool-use-id>[\\s\\S]*?<status>\\w+</status>")
@@ -73,6 +75,11 @@ final class TranscriptReader {
             c.tail = Data(lines.removeLast())   // keep any half-written last line for next time
             for line in lines where !line.isEmpty { apply(Data(line), to: &c) }
         }
+        // A subagent whose end was never recognised would keep its session busy for good: give up
+        // on any that started longer ago than a working session is trusted for.
+        let giveUp = Date().addingTimeInterval(-Self.agentGiveUp)
+        c.agents = c.agents.filter { $0.value > giveUp }
+        c.details.runningAgents = c.agents.count
         cache[path] = c
         return c.details
     }
@@ -103,7 +110,7 @@ final class TranscriptReader {
             raw = raw.replacingOccurrences(of: "\\u003c", with: "<").replacingOccurrences(of: "\\u003e", with: ">")
                 .replacingOccurrences(of: "\\/", with: "/")      // some JSON writers escape slashes
             for m in Self.finishedTask.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
-                if let r = Range(m.range(at: 1), in: raw) { c.agents.remove(String(raw[r])) }
+                if let r = Range(m.range(at: 1), in: raw) { c.agents[String(raw[r])] = nil }
             }
         }
         if (obj["isSidechain"] as? Bool) == true { return }
@@ -112,14 +119,16 @@ final class TranscriptReader {
         case "assistant":
             for b in content where b["type"] as? String == "tool_use" {
                 let name = b["name"] as? String ?? ""
-                if name == "Task" || name == "Agent", let id = b["id"] as? String { c.agents.insert(id) }
+                if name == "Task" || name == "Agent", let id = b["id"] as? String {
+                    c.agents[id] = (obj["timestamp"] as? String).flatMap(iso.date) ?? Date()
+                }
             }
         case "user":
             for b in content where b["type"] as? String == "tool_result" {
-                guard let id = b["tool_use_id"] as? String, c.agents.contains(id) else { continue }
+                guard let id = b["tool_use_id"] as? String, c.agents[id] != nil else { continue }
                 let text = (b["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
                     ?? b["content"] as? String ?? ""
-                if !text.hasPrefix("Async agent launched") { c.agents.remove(id) }
+                if !text.hasPrefix("Async agent launched") { c.agents[id] = nil }
             }
         default:
             break

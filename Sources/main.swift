@@ -675,7 +675,10 @@ final class StatusModel {
     /// sessions are read as they grow (only the new bytes) to know.
     private func keepBusyForSubagents() {
         // Working sessions are followed too, so the count is already known the moment Claude stops.
-        for i in sessions.indices where sessions[i].state == "done" || sessions[i].state == "working" {
+        // Only recent ones: a session quiet for longer than that can't count as working anyway.
+        let wall = Date().timeIntervalSince1970
+        for i in sessions.indices where (sessions[i].state == "done" || sessions[i].state == "working")
+            && wall - sessions[i].updated < Self.staleWorking {
             guard let path = Self.metaLines(sessions[i].id).first, !path.isEmpty,
                   let n = transcriptInfo(path)?.runningAgents, n > 0, sessions[i].state == "done" else { continue }
             sessions[i].state = "working"
