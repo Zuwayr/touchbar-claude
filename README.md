@@ -10,6 +10,7 @@ This is a fork of [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-cl
 - **Reacts:** jumps for joy after a commit or passing tests, winces when something fails.
 - **Every session at a glance:** each one gets its own colour and a little buddy on the bar. Tap a buddy, or just switch to its window, and it takes the main stage.
 - **Takes you there:** tapping jumps to the right Terminal, iTerm2 or Ghostty tab, or VS Code window, even on another Space.
+- **Speech bubbles in the menu bar** when a session needs your OK, asks a question or finishes, quoting the start of Claude's reply.
 - **Slash commands and stats pages,** plan usage for every session, and a tired or stressed mascot when you're near your limits.
 - **Little moments:** naps, stretch breaks, a morning yawn, petting, and optional sound effects.
 - **Company on the bar:** a pixel coder in the corner who codes along with you and reacts to taps, and snow with a little Christmas tree from December to mid-January.
