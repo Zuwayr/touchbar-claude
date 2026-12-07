@@ -2018,6 +2018,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let coder = menu.addItem(withTitle: "Pixel coder", action: #selector(toggleCoder(_:)), keyEquivalent: "")
         coder.target = self
         coder.state = Me.enabled ? .on : .off
+        // Snow: from the dates (1 Dec to 19 Jan), or always on, or off.
+        let snowMenu = NSMenu()
+        for (title, tag) in [("Automatic (1 Dec to 19 Jan)", 0), ("Always on", 1), ("Off", 2)] {
+            let it = snowMenu.addItem(withTitle: title, action: #selector(setSnow(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = tag
+            snowItems.append(it)
+        }
+        menu.setSubmenu(snowMenu, for: menu.addItem(withTitle: "Snow", action: nil, keyEquivalent: ""))
         let dndMenu = NSMenu()
         for (title, tag) in [("For 1 hour", 1), ("For 3 hours", 3), ("Until tomorrow morning", 24), ("Until I turn it off", 0)] {
             let it = dndMenu.addItem(withTitle: title, action: #selector(startDND(_:)), keyEquivalent: "")
@@ -2088,7 +2097,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         statusItem.menu = menu
     }
 
+    private var snowItems: [NSMenuItem] = []
+
+    /// The `winter` default: missing = follow the dates, YES = always, NO = never.
+    @objc private func setSnow(_ sender: NSMenuItem) {
+        let d = UserDefaults.standard
+        switch sender.tag {
+        case 1: d.set(true, forKey: "winter")
+        case 2: d.set(false, forKey: "winter")
+        default: d.removeObject(forKey: "winter")
+        }
+        fullView.needsDisplay = true
+        trayView.needsDisplay = true
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        let forced = UserDefaults.standard.object(forKey: "winter") as? Bool
+        let mode = forced == nil ? 0 : (forced! ? 1 : 2)
+        for it in snowItems { it.state = it.tag == mode ? .on : .off }
         stretchItem.isHidden = !model.stretchRunning
         dndItem.title = DoNotDisturb.menuTitle
         dndItem.state = DoNotDisturb.on ? .on : .off

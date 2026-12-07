@@ -12,6 +12,7 @@ This is a fork of [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-cl
 - **Takes you there:** tapping jumps to the right Terminal, iTerm2 or Ghostty tab, or VS Code window, even on another Space.
 - **Slash commands and stats pages,** plan usage for every session, and a tired or stressed mascot when you're near your limits.
 - **Little moments:** naps, stretch breaks, a morning yawn, petting, and optional sound effects.
+- **Company on the bar:** a pixel coder in the corner who codes along with you and reacts to taps, and snow with a little Christmas tree from December to mid-January.
 
 Needs a Mac with a Touch Bar and [Claude Code](https://claude.com/claude-code). Works with Claude Code in Terminal, iTerm2, Ghostty, VS Code (its terminal and the Claude Code extension), and the Claude app.
 
@@ -145,15 +146,7 @@ Turn him off from the menu bar icon → **Pixel coder**. The buddies and the All
 
 #### Winter mode
 
-Every year from **1 December to 19 January**, pixel snow falls across the bar onto an uneven snowbank, and a little Christmas tree with twinkling baubles stands in the right corner. To force it on or off:
-
-```bash
-defaults write com.touchbarclaude.app winter -bool YES   # always on
-defaults write com.touchbarclaude.app winter -bool NO    # always off
-defaults delete com.touchbarclaude.app winter            # back to the dates
-```
-
-Then quit and reopen Touchbar Claude.
+Every year from **1 December to 19 January**, pixel snow falls across the bar onto an uneven snowbank, and a little Christmas tree with twinkling baubles stands in the right corner. To change that, use the menu bar icon → **Snow**: **Automatic** (those dates), **Always on** or **Off**. It changes straight away.
 
 <br>
 
@@ -241,6 +234,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Pop up when status changes:** brings the bar back when Claude needs you or finishes.
 - **Sound effects:** plays a sound when Claude needs you, finishes, commits, passes tests or hits an error.
 - **Pixel coder:** on by default. The little coder in the right corner of the Status page.
+- **Snow:** Automatic (1 December to 19 January), Always on or Off. See [Winter mode](#winter-mode).
 - **Do not disturb:** for 1 hour, 3 hours, until tomorrow morning, or until you turn it off. No sounds, and the bar doesn't pop up by itself. Handy for screen sharing and meetings.
 - **Follow the window you're in:** on by default. Switching to a window with a Claude session makes it the big mascot.
 - **Run slash commands right away:** presses Return after typing a command from the / page.
