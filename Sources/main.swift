@@ -154,6 +154,7 @@ final class StatusModel {
             lastEventSeen = newest
         }
         playSounds()
+        if preview == nil { checkSixSeven() }
         followFocus()
         let couldJump = canJump
         canJump = !live.isEmpty
@@ -267,10 +268,45 @@ final class StatusModel {
         napStart = CACurrentMediaTime()
     }
 
+    // MARK: 6 7
+
+    /// "6 7!": the mascot does the six-seven hands when a session's context crosses 67%, or when
+    /// Claude finishes a turn in exactly 1m 7s.
+    private var sixSeven: (start: Double, why: String)?
+    private var lastContext: [String: Double] = [:]
+    private var sixSevenSeen: Set<String> = []
+
+    private func playSixSeven(_ why: String) {
+        sixSeven = (CACurrentMediaTime(), why)
+        wake()
+        SoundFX.win.play()
+    }
+
+    func previewSixSeven() {
+        startPreview(.idle)
+        sixSeven = (CACurrentMediaTime(), "Context just hit 67%")
+    }
+
+    private func checkSixSeven() {
+        let wall = Date().timeIntervalSince1970
+        for s in sessions where s.state == "done" && s.workStart > 0 && wall - s.since < 5 {
+            let key = "\(s.id) \(s.since)"
+            guard !sixSevenSeen.contains(key) else { continue }
+            sixSevenSeen.insert(key)
+            if Int((s.since - s.workStart).rounded()) == 67 { playSixSeven("Finished in 1m 7s") }
+        }
+        if sixSevenSeen.count > 200 { sixSevenSeen.removeAll() }
+    }
+
     private func currentWarning() -> Warning? {
         // Context belongs to one session, so only warn while that session is still running.
         let (_, limits) = detailInfo()
         latestLimits = liveSession != nil ? limits : nil
+        if let sid = liveSession?.id, let c = limits?.context {
+            // Crossing 67% (not already past it when the bar first looks).
+            if let before = lastContext[sid], before < 67, c >= 67, c < 75 { playSixSeven("Context just hit 67%") }
+            lastContext[sid] = c
+        }
         guard let l = limits else { return nil }
         return Warning.from(l, context: liveSession != nil ? l.context : nil)
     }
@@ -1067,6 +1103,17 @@ final class StatusModel {
         if ask != nil && s.mood == .waiting { return s }
         // Stays put (no strolling) while a prompt, a timer or the end-of-timer stretch is on screen.
         if s.mood == .idle && (stretchEnds != nil || stretchOffer != nil || moment?.kind == .stretch) { s.still = true }
+        if let six = sixSeven {
+            let t = CACurrentMediaTime() - six.start
+            if t >= ReactionKind.sixSeven.duration {
+                sixSeven = nil
+            } else if s.mood != .waiting {             // never over a question that needs you
+                s.reaction = Reaction(kind: .sixSeven, t: t)
+                s.roaming = false; s.slideFrom = 0; s.still = false
+                s.title = "6 7!"; s.subtitle = six.why
+                return s
+            }
+        }
         if let start = napStart {
             s.nap = CACurrentMediaTime() - start
             if !s.roaming { s.title = "Napping"; s.subtitle = "Tap to wake Claude" }
@@ -1248,6 +1295,7 @@ final class StatusModel {
         case .denied: return ("Okay, not that", "Claude will find another way")
         case .hello: return ("Hello!", "New session")
         case .bye: return ("Bye!", "Session ended")
+        case .sixSeven: return ("6 7!", "")
         }
     }
 
@@ -1964,7 +2012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                        ("Pushed! (rocket)", "push"), ("Commit streak (fireworks)", "streak"), ("Permission denied", "denied"),
                        ("Hello (new session)", "hello"), ("Bye (session ended)", "bye")],
                       [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies")],
-                      [("Permission question (Allow / Deny)", "ask"), ("Stop button", "stop")]] {
+                      [("Permission question (Allow / Deny)", "ask"), ("Stop button", "stop"), ("6 7", "sixseven")]] {
             previewMenu.addItem(.separator())
             for (title, key) in group {
                 let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
@@ -2044,6 +2092,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case "bye": model.previewReaction(.bye)
         case "nightcap": model.previewNightcap()
         case "ask": model.previewControls(ask: true)
+        case "sixseven": model.previewSixSeven()
         case "stop": model.previewControls(ask: false)
         default: model.previewBuddies()
         }
