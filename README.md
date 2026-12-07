@@ -10,6 +10,7 @@ This is a fork of [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-cl
 - **Reacts:** jumps for joy after a commit or passing tests, winces when something fails.
 - **Every session at a glance:** each one gets its own colour and a little buddy on the bar. Tap a buddy, or just switch to its window, and it takes the main stage.
 - **Takes you there:** tapping jumps to the right Terminal, iTerm2 or Ghostty tab, or VS Code window, even on another Space.
+- **Speech bubbles in the menu bar** when a session needs your OK, asks a question or finishes, quoting the start of Claude's reply.
 - **Slash commands and stats pages,** plan usage for every session, and a tired or stressed mascot when you're near your limits.
 - **Little moments:** naps, stretch breaks, a morning yawn, petting, and optional sound effects.
 - **Company on the bar:** an optional pixel coder in the corner who codes along with you and reacts to taps, and snow with a little Christmas tree from December to mid-January.
@@ -237,6 +238,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Keep on Touch Bar:** brings the bar back on every status change.
 - **Pop up when status changes:** brings the bar back when Claude needs you or finishes.
 - **Sound effects:** plays a sound when Claude needs you, finishes, commits, passes tests or hits an error.
+- **Speech bubbles:** on by default. See [Speech bubbles](#speech-bubbles) below.
 - **Pixel coder:** off by default. The little coder in the right corner of the Status page.
 - **Snow:** Automatic (1 December to 19 January), Always on or Off. See [Winter mode](#winter-mode).
 - **Do not disturb:** for 1 hour, 3 hours, until tomorrow morning, or until you turn it off. No sounds, and the bar doesn't pop up by itself. Handy for screen sharing and meetings.
@@ -244,8 +246,21 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Run slash commands right away:** presses Return after typing a command from the / page.
 - **Only while Claude is running:** on by default. The bar, the Control Strip mascot and this icon hide a few seconds after the Claude app and every Claude Code session have quit, and come back when one starts.
 - **Cancel stretch timer:** shown only while a timer runs.
-- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question, the Stop button and 6 7.
+- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question, the Stop button, 6 7 and the speech bubbles.
 - **Quit Touchbar Claude**
+
+### Speech bubbles
+
+The menu bar mascot hops and a pixel speech bubble pops out under it when a session:
+
+- **Needs your OK** for a tool, with what it wants to do, like **Run this: npm test**.
+- **Has a question** for you, with the question.
+- **Has a plan** for you to check.
+- **Is finished** after a turn of 20 seconds or more, with the start of Claude's last reply.
+
+Click a bubble to jump to that session. Bubbles never take focus, close after 6 seconds, and stack behind the newest one (hover to see them all). They stay quiet while that session's app is in front and during Do not disturb. Turn them off from the menu bar icon → **Speech bubbles**.
+
+Claude's reply is read straight from the session's transcript when the bubble opens; nothing of it is saved anywhere. The pixel font is [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans) (SIL Open Font License, in `Resources/`).
 
 <br>
 
@@ -386,6 +401,7 @@ This removes the hooks, the status line and the app's data. To also remove the s
 
 - [Janelle Tan (@nokzon)](https://github.com/nokzon) made [Touchbar Claude](https://github.com/nokzon/touchbar-claude).
 - [@DaliaAbb](https://github.com/DaliaAbb) added tap to start, the roaming and napping mascot, tired and stressed moods, petting, the stretch timer, the morning yawn and model and effort choices from the bar ([their fork](https://github.com/DaliaAbb/touchbar-claude)).
+- [@kespeee](https://github.com/kespeee) made the menu bar speech bubbles ([their fork](https://github.com/kespeee/touchbar-claude)).
 - [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
 - [@Varun1102](https://github.com/Varun1102) worked out background subagent tracking, reading only the end of huge transcripts and restarting after a crash ([their fork](https://github.com/Varun1102/touchbar-claude)).
 - [@Zuwayr](https://github.com/Zuwayr) brought these together and added tool costumes, reactions, buddies with session colours, jumping to and following sessions across Terminal and VS Code, and sound effects.
