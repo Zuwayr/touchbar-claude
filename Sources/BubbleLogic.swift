@@ -69,8 +69,8 @@ final class NeedTracker {
     }
 }
 
-/// The bubble's second line, cut at 140 visible characters (an emoji family or a flag counts as
-/// one), with "…" when cut.
+/// The bubble's second line, cut at 1500 visible characters (an emoji family or a flag counts as
+/// one), with "…" when cut. The bubble itself shows as many lines of it as the Length setting allows, and more after a click on Show more.
 func bubbleDetail(kind: NeedKind, note: String) -> String {
     var note = note
     if note.isEmpty {
@@ -81,7 +81,7 @@ func bubbleDetail(kind: NeedKind, note: String) -> String {
         case .permission: note = "Check it in Claude Code"   // a prompt the hook couldn't describe
         }
     }
-    return note.count > 140 ? String(note.prefix(140)) + "…" : note
+    return note.count > 1500 ? String(note.prefix(1500)) + "…" : note
 }
 
 /// "30s", "4m 12s", "1h 1m" (the Touch Bar's format).

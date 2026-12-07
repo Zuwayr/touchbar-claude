@@ -258,7 +258,14 @@ The menu bar mascot hops and a pixel speech bubble pops out under it when a sess
 - **Has a plan** for you to check.
 - **Is finished** after a turn of 20 seconds or more, with the start of Claude's last reply.
 
-Click a bubble to jump to that session. Bubbles never take focus, close after 6 seconds, and stack behind the newest one (hover to see them all). They stay quiet while that session's app is in front and during Do not disturb. Turn them off from the menu bar icon → **Speech bubbles**.
+Click a bubble to jump to that session, or its **×** to just close it. Bubbles never take focus, close after 6 seconds or more (longer messages stay up longer), and stack behind the newest one (hover to see them all). They stay quiet while that session's app is in front and during Do not disturb. Turn them off from the menu bar icon → **Speech bubbles** → **Show speech bubbles**.
+
+Change how they read in the same **Speech bubbles** menu:
+
+- **Font:** Rounded (the default), System, Pixel (Pixelify Sans) or Monospaced. Any installed font works too: `defaults write com.touchbarclaude.app bubbleFont "Avenir Next"`.
+- **Size:** Small, Medium or Large.
+- **Length:** how much of the message to show: 2, 4 (the default) or 8 lines. When there's more, click **Show more ▾** in the bubble to open it up to 22 lines, and **Show less ▴** to close it again. Bubbles get wider and stay up longer (up to 20 seconds) for longer messages.
+- **Preview** shows one bubble of each kind with your settings.
 
 Claude's reply is read straight from the session's transcript when the bubble opens; nothing of it is saved anywhere. The pixel font is [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans) (SIL Open Font License, in `Resources/`).
 
