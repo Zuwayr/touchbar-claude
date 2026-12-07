@@ -174,6 +174,11 @@ final class TodayStats {
         let size = (try? fh.seekToEnd()) ?? 0
         if size < f.offset { f = (0, Data()) }   // rewritten
         guard size > f.offset else { return }
+        // First look at a long transcript that began before today: skip the earlier days.
+        if files[url.path] == nil, size > Self.skipAbove,
+           let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate, created < dayStart {
+            f.offset = todayOffset(fh, size: size)
+        }
         try? fh.seek(toOffset: f.offset)
         let new = fh.readDataToEndOfFile()
         f.offset += UInt64(new.count)
@@ -181,6 +186,40 @@ final class TodayStats {
         f.tail = Data(lines.removeLast())
         files[url.path] = f
         for line in lines where !line.isEmpty { apply(Data(line)) }
+    }
+
+    static let skipAbove: UInt64 = 4 << 20
+
+    /// Where today's part of a transcript starts (or a little before). Lines are appended in time
+    /// order, so a binary search on byte offsets finds it without parsing the earlier days. Where a
+    /// timestamp can't be read it errs towards reading more, never less.
+    private func todayOffset(_ fh: FileHandle, size: UInt64) -> UInt64 {
+        let window = 256 * 1024
+        func lineStart(after offset: UInt64) -> (start: UInt64, ts: String?)? {
+            try? fh.seek(toOffset: offset)
+            let chunk = fh.readData(ofLength: window)
+            guard let nl = chunk.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
+            let start = offset + UInt64(nl - chunk.startIndex) + 1
+            for line in chunk[(nl + 1)...].split(separator: UInt8(ascii: "\n")) {
+                if let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                   let ts = o["timestamp"] as? String { return (start, ts) }
+            }
+            return (start, nil)
+        }
+        var lo: UInt64 = 0, hi = size
+        while hi - lo > UInt64(window) {
+            let mid = lo + (hi - lo) / 2
+            if let found = lineStart(after: mid), let ts = found.ts, ts < startISO { lo = mid } else { hi = mid }
+        }
+        guard lo > 0, let found = lineStart(after: lo) else { return 0 }
+        // The search assumes time only moves forward. A resumed or forked transcript can have older
+        // history copied in after newer lines; then a skip could miss part of today. Check a few
+        // points before the skip: if any of them is already today, read the whole file instead.
+        for k in 1...8 {
+            let probe = lo / 9 * UInt64(k)
+            if let p = lineStart(after: probe), p.start < found.start, let ts = p.ts, ts >= startISO { return 0 }
+        }
+        return found.start
     }
 
     private func apply(_ line: Data) {
