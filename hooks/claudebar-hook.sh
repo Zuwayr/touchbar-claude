@@ -58,6 +58,9 @@ fi
 # `claude -p` run (sdk-*) would otherwise sit here waiting.
 if [ "$event" = "PermissionRequest" ]; then
   case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in cli|claude-vscode|claude-desktop) ;; *) exit 0 ;; esac
+  # A question for you (AskUserQuestion) or a plan to approve (ExitPlanMode) isn't a yes/no: "Allow"
+  # from the bar would skip it unanswered. Leave those to Claude Code's own dialog.
+  case "$(field tool_name)" in AskUserQuestion|ExitPlanMode) exit 0 ;; esac
   state=waiting
 fi
 
@@ -263,6 +266,19 @@ printf '%s %s %s %s %s %s\n' "$state" "$since" "$work" "$now" "${shown:--}" "$ru
 # without an answer, once the question is gone: answered in Claude Code (the next hook moves the
 # session on from "waiting"), replaced by a newer one, or withdrawn by the app; or after 9 minutes.
 ans="$req/$sid.$id.answer"
+# Answered in Claude Code's own dialog, Claude Code may kill this hook before the loop sees it: clear
+# the question then too, so the bar doesn't keep offering Allow / Deny for the rest of the tool's run.
+cleanup() {
+  rm -f "$ans"
+  read -r rid < "$req/$sid" 2>/dev/null && [ "$rid" = "$id" ] && rm -f "$req/$sid"
+}
+gone() {
+  cleanup
+  read -r cur _r < "$f" 2>/dev/null && [ "$cur" = "waiting" ] &&
+    printf 'working %s %s %s %s 0\n' "$now" "$work" "$(date +%s)" "${shown:--}" > "$f.tmp" && mv -f "$f.tmp" "$f"
+  exit 0
+}
+trap gone HUP INT TERM PIPE
 a=""; n=0
 while [ $n -lt 2700 ]; do
   if [ -f "$ans" ]; then read -r a < "$ans"; break; fi
@@ -278,8 +294,8 @@ while [ $n -lt 2700 ]; do
   sleep 0.2
   n=$((n + 1))
 done
-rm -f "$ans"
-read -r rid < "$req/$sid" 2>/dev/null && [ "$rid" = "$id" ] && rm -f "$req/$sid"
+trap - HUP INT TERM PIPE
+cleanup
 
 out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":'
 case "$a" in

@@ -759,6 +759,9 @@ final class StatusModel {
         guard let text = try? String(contentsOf: requestDir.appendingPathComponent(sid), encoding: .utf8) else { return nil }
         let l = text.components(separatedBy: "\n")
         guard l.count >= 3, !l[0].isEmpty else { return nil }
+        // The id is "<time>.<hook pid>". A hook that was killed (you answered in Claude Code) left its
+        // question behind: don't offer buttons nobody is waiting on.
+        if let pid = Int32(l[0].split(separator: ".").last ?? ""), kill(pid, 0) != 0, errno == ESRCH { return nil }
         return Ask(sid: sid, id: l[0], tool: l[1], what: l[2], canAlways: l.count > 3 && l[3].hasPrefix("["))
     }
 
