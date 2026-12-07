@@ -6,9 +6,9 @@ import Cocoa
 /// and now and then on his own so he never looks frozen.
 /// Drawn in view points like the tree and the snow: one pixel = 1 pt = 2 screen pixels.
 enum Me {
-    /// Shown unless turned off from the menu bar icon ("Pixel coder").
+    /// Off by default (he takes room on the bar); turned on from the menu bar icon ("Pixel coder").
     static var enabled: Bool {
-        get { UserDefaults.standard.object(forKey: "coder") as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: "coder") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "coder") }
     }
     /// Room kept on the right of the Status page for him and his chair.
