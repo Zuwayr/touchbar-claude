@@ -1048,6 +1048,7 @@ final class StatusModel {
     /// all dozing, need far fewer, which is most of the battery saving.
     var frameRate: Double {
         if preview != nil || petStart != nil || moment != nil || stretchOffer != nil { return 30 }
+        if Me.enabled && (Me.busy || typingLevel() > 0) { return 24 }   // the coder reacting or typing along
         if napStart != nil { return 8 }
         let wall = Date().timeIntervalSince1970
         if wall - byeAt < 3 || events.values.contains(where: { wall - $0.at < $0.kind.duration + 0.5 }) { return 30 }
@@ -1080,8 +1081,53 @@ final class StatusModel {
 
     private func tagged(_ text: String) -> String { projectTag.map { "\($0) · \(text)" } ?? text }
 
+    // MARK: Typing (the coder types along while you type to Claude)
+
+    private var typingStart = 0.0, lastTyped = -100.0
+    private var typingApp: (pid: pid_t, isClaude: Bool, at: Double) = (0, false, -100)
+    private var keyMonitor: Any?
+    static let typingHold = 1.4, typingFade = 0.3
+
+    /// Watches keystrokes (only their timing, never which keys) to know when you're typing into an
+    /// app running a Claude session. macOS only delivers them with the Accessibility permission,
+    /// which window switching and slash commands already ask for; this never asks on its own, it
+    /// checks again now and then until it's been given.
+    func watchTyping() {
+        guard keyMonitor == nil else { return }
+        guard AXIsProcessTrusted() else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.watchTyping() }
+            return
+        }
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, !e.modifierFlags.contains(.command) else { return }
+            self.noteKey()
+        }
+    }
+
+    private func noteKey() {
+        let now = CACurrentMediaTime()
+        guard let front = NSWorkspace.shared.frontmostApplication else { return }
+        let pid = front.processIdentifier
+        if pid != typingApp.pid || now - typingApp.at > 5 {     // checked again every few seconds
+            typingApp = (pid, live.contains { Self.hostApp(of: $0.id)?.processIdentifier == pid }, now)
+        }
+        guard typingApp.isClaude else { return }
+        if now - lastTyped > Self.typingHold + Self.typingFade { typingStart = now }
+        lastTyped = now
+    }
+
+    /// 0...1: how much you're typing right now (eases in, holds a moment after the last key, fades).
+    private func typingLevel() -> Double {
+        let now = CACurrentMediaTime(), since = now - lastTyped
+        guard since < Self.typingHold + Self.typingFade else { return 0 }
+        let up = min(1, (now - typingStart) / 0.28)
+        let down = 1 - max(0, min(1, (since - Self.typingHold) / Self.typingFade))
+        return min(up, down)
+    }
+
     func scene() -> Scene {
         var s = moodScene()
+        s.typing = typingLevel()
         let hour = Calendar.current.component(.hour, from: Date())
         s.nightcap = (0..<5).contains(hour) || CACurrentMediaTime() < nightcapPreview
         // A session just ended and nothing else is going on: wave it goodbye.
@@ -1458,11 +1504,19 @@ final class MascotView: NSView {
 
     @objc private func tapped(_ g: NSClickGestureRecognizer) {
         if swallowTap { swallowTap = false; return }   // the finger-up that ended a long press
+        // The coder on the right has his own reactions, whatever Claude is doing.
+        if onCoder(g.location(in: self)) { Me.tap(); return }
         onTap?(g.location(in: self).x)
     }
 
+    /// Is this point on the coder in the right corner (Status page, not the details view)?
+    private func onCoder(_ p: CGPoint) -> Bool {
+        !compact && !showingDetails && Me.enabled && Me.hit(p, bounds: bounds)
+    }
+    private var strokeOnCoder = false
+
     @objc private func held(_ g: NSPressGestureRecognizer) {
-        guard g.state == .began, !model.isPetted else { return }
+        guard g.state == .began, !model.isPetted, !onCoder(g.location(in: self)) else { return }
         swallowTap = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
         model.wake()
@@ -1487,7 +1541,10 @@ final class MascotView: NSView {
         case .began:
             stroke = (x, 0, 0)
             swallowTap = true              // a stroke is not a tap
+            strokeOnCoder = onCoder(g.location(in: self))
+            if strokeOnCoder { Me.shake() }   // shake the coder: he gets up for a stretch
         case .changed:
+            if strokeOnCoder { return }
             let moved = x - stroke.edge
             if stroke.direction == 0 {
                 if abs(moved) > 5 { stroke = (x, moved > 0 ? 1 : -1, 0) }
@@ -1525,7 +1582,7 @@ final class MascotView: NSView {
             let scene = model.scene()
             Renderer.draw(c, bounds: bounds, scene: scene, compact: compact)
             if !compact && model.offeringStretch { StretchPrompt.draw(c, bounds: bounds) }
-            buttons = compact || scene.roaming ? [] : BarButton.layout(scene.buttons, in: bounds, rightInset: Renderer.buddiesWidth(scene.buddies.count))
+            buttons = compact || scene.roaming ? [] : BarButton.layout(scene.buttons, in: bounds, rightInset: Renderer.buddiesWidth(scene.buddies.count) + Renderer.rightReserve)
             BarButton.draw(c, buttons)
         }
     }
@@ -1655,6 +1712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
         setupMenuBar()
 
+        model.watchTyping()
         model.onMoodChange = { [weak self] m in
             guard let self, !self.steppedAside, !DoNotDisturb.on else { return }
             if self.keepShowing || (self.autoShow && m != .idle) { self.showBar() }
@@ -1957,6 +2015,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let sound = menu.addItem(withTitle: "Sound effects", action: #selector(toggleSound(_:)), keyEquivalent: "")
         sound.target = self
         sound.state = SoundFX.enabled ? .on : .off
+        let coder = menu.addItem(withTitle: "Pixel coder", action: #selector(toggleCoder(_:)), keyEquivalent: "")
+        coder.target = self
+        coder.state = Me.enabled ? .on : .off
         let dndMenu = NSMenu()
         for (title, tag) in [("For 1 hour", 1), ("For 3 hours", 3), ("Until tomorrow morning", 24), ("Until I turn it off", 0)] {
             let it = dndMenu.addItem(withTitle: title, action: #selector(startDND(_:)), keyEquivalent: "")
@@ -2061,6 +2122,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         sender.state = runCommands ? .on : .off
     }
 
+    @objc private func toggleCoder(_ sender: NSMenuItem) {
+        Me.enabled.toggle()
+        sender.state = Me.enabled ? .on : .off
+        fullView.needsDisplay = true
+    }
+
     @objc private func toggleSound(_ sender: NSMenuItem) {
         SoundFX.enabled.toggle()
         sender.state = SoundFX.enabled ? .on : .off
@@ -2134,7 +2201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private static func menuIcon() -> NSImage {
         let img = NSImage(size: NSSize(width: 26, height: 18), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
-            Renderer.draw(c, bounds: r.insetBy(dx: 0, dy: 0), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true)
+            Renderer.draw(c, bounds: r.insetBy(dx: 0, dy: 0), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
             return true
         }
         return img

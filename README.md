@@ -131,6 +131,30 @@ The first time the bar is idle each morning (6 to 11), it yawns.
 
 Off by default. Turn them on from the menu bar icon → **Sound effects**. They use built-in macOS sounds: a chime when Claude needs you, a ta-da when it's done, a pop for a commit or passing tests, and a soft bonk when something fails.
 
+#### A coder on the right 💻
+
+A little pixel coder sits in the right corner of the Status page, with a brown backpack hanging on his chair. When the bar shows up he pulls a laptop out of the backpack, opens it and starts coding, with the screen lighting his face and little coloured lines of code flying off it. He types along whenever you type to Claude, and in short bursts of his own the rest of the time. Typing along needs the Accessibility permission (see Permissions below); without it he only codes in his own bursts.
+
+Play with him whatever Claude is doing:
+
+- **Tap** him: a wave, a stretch, a sip of coffee, a little celebration or a bug, picked at random.
+- **Tap three or more times quickly:** he rage-types, with steam out of his ears.
+- **Slide your finger over him:** he gets up out of his chair, has a big stretch and sits back down.
+
+Turn him off from the menu bar icon → **Pixel coder**. The buddies and the Allow / Deny and Stop buttons sit just left of him.
+
+#### Winter mode
+
+Every year from **1 December to 19 January**, pixel snow falls across the bar onto an uneven snowbank, and a little Christmas tree with twinkling baubles stands in the right corner. To force it on or off:
+
+```bash
+defaults write com.touchbarclaude.app winter -bool YES   # always on
+defaults write com.touchbarclaude.app winter -bool NO    # always off
+defaults delete com.touchbarclaude.app winter            # back to the dates
+```
+
+Then quit and reopen Touchbar Claude.
+
 <br>
 
 ## Answer and stop from the bar (•̀ᴗ•́)و
@@ -216,6 +240,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Keep on Touch Bar:** brings the bar back on every status change.
 - **Pop up when status changes:** brings the bar back when Claude needs you or finishes.
 - **Sound effects:** plays a sound when Claude needs you, finishes, commits, passes tests or hits an error.
+- **Pixel coder:** on by default. The little coder in the right corner of the Status page.
 - **Do not disturb:** for 1 hour, 3 hours, until tomorrow morning, or until you turn it off. No sounds, and the bar doesn't pop up by itself. Handy for screen sharing and meetings.
 - **Follow the window you're in:** on by default. Switching to a window with a Claude session makes it the big mascot.
 - **Run slash commands right away:** presses Return after typing a command from the / page.
@@ -308,7 +333,7 @@ Thanks to [@TheIrrelevant](https://github.com/TheIrrelevant) for the tip!
 
 macOS asks for these the first time a feature needs them:
 
-- **Accessibility** (System Settings → Privacy & Security → Accessibility): to switch to the right VS Code window, follow the window you're in, and type slash commands. If a tap stops switching windows after you allowed it, remove Touchbar Claude from that list with **−** and tap a buddy again to be asked afresh.
+- **Accessibility** (System Settings → Privacy & Security → Accessibility): to switch to the right VS Code window, follow the window you're in, type slash commands, and let the pixel coder type along with you (only when you type, never which keys). If a tap stops switching windows after you allowed it, remove Touchbar Claude from that list with **−** and tap a buddy again to be asked afresh.
 - **Automation → Terminal** (or iTerm2, or Ghostty): to bring a session's tab forward and to type `/model` or `/effort`. Click **Allow** when asked.
 
 <img width="307" height="233" alt="image" src="https://github.com/user-attachments/assets/55aa0922-937b-41c1-bb30-450b2f58749b" />
@@ -361,7 +386,7 @@ This removes the hooks, the status line and the app's data. To also remove the s
 
 - [Janelle Tan (@nokzon)](https://github.com/nokzon) made [Touchbar Claude](https://github.com/nokzon/touchbar-claude).
 - [@DaliaAbb](https://github.com/DaliaAbb) added tap to start, the roaming and napping mascot, tired and stressed moods, petting, the stretch timer, the morning yawn and model and effort choices from the bar ([their fork](https://github.com/DaliaAbb/touchbar-claude)).
-- [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout and stable local signing ([their fork](https://github.com/stsak19/touchbar-claude)).
+- [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
 - [@Zuwayr](https://github.com/Zuwayr) brought these together and added tool costumes, reactions, buddies with session colours, jumping to and following sessions across Terminal and VS Code, and sound effects.
 
 <br>
