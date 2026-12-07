@@ -1091,9 +1091,10 @@ final class StatusModel {
     /// Watches keystrokes (only their timing, never which keys) to know when you're typing into an
     /// app running a Claude session. macOS only delivers them with the Accessibility permission,
     /// which window switching and slash commands already ask for; this never asks on its own, it
-    /// checks again now and then until it's been given.
+    /// checks again now and then until it's been given. Only while the coder is on: he's the only
+    /// one who uses it.
     func watchTyping() {
-        guard keyMonitor == nil else { return }
+        guard keyMonitor == nil, Me.enabled else { return }
         guard AXIsProcessTrusted() else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.watchTyping() }
             return
@@ -1102,6 +1103,13 @@ final class StatusModel {
             guard let self, !e.modifierFlags.contains(.command) else { return }
             self.noteKey()
         }
+    }
+
+    /// The coder was turned off: no more watching keystrokes.
+    func stopWatchingTyping() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m) }
+        keyMonitor = nil
+        lastTyped = -100
     }
 
     private func noteKey() {
@@ -2151,6 +2159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     @objc private func toggleCoder(_ sender: NSMenuItem) {
         Me.enabled.toggle()
         sender.state = Me.enabled ? .on : .off
+        if Me.enabled { model.watchTyping() } else { model.stopWatchingTyping() }   // keystrokes only for him
         fullView.needsDisplay = true
     }
 

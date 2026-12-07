@@ -327,7 +327,7 @@ Thanks to [@TheIrrelevant](https://github.com/TheIrrelevant) for the tip!
 
 macOS asks for these the first time a feature needs them:
 
-- **Accessibility** (System Settings → Privacy & Security → Accessibility): to switch to the right VS Code window, follow the window you're in, type slash commands, and let the pixel coder type along with you (only when you type, never which keys). If a tap stops switching windows after you allowed it, remove Touchbar Claude from that list with **−** and tap a buddy again to be asked afresh.
+- **Accessibility** (System Settings → Privacy & Security → Accessibility): to switch to the right VS Code window, follow the window you're in, type slash commands, and let the pixel coder type along with you (only while he's turned on, and only when you type, never which keys). If a tap stops switching windows after you allowed it, remove Touchbar Claude from that list with **−** and tap a buddy again to be asked afresh.
 - **Automation → Terminal** (or iTerm2, or Ghostty): to bring a session's tab forward and to type `/model` or `/effort`. Click **Allow** when asked.
 
 <img width="307" height="233" alt="image" src="https://github.com/user-attachments/assets/55aa0922-937b-41c1-bb30-450b2f58749b" />
