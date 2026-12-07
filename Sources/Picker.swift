@@ -215,9 +215,31 @@ enum TerminalTyper {
             guard KeyTyper.allowed else { KeyTyper.requestAccess(); return done("Allow Touchbar Claude in Privacy settings → Accessibility") }
             run(script(bundle, "-- bring it forward, then press Esc"), [tty]) { ok, said, failed in
                 guard ok else { return report(ok, said, failed) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { KeyTyper.press(key: 53); done(nil) }
+                // Coming forward can take a while (another Space, a full-screen app). Press Esc only once
+                // it's really in front, and into it alone: never into the app you were in.
+                whenFrontmost(bundle, within: 2) { app in
+                    guard let app else { return done("Couldn't bring the tab forward") }
+                    KeyTyper.press(key: 53, pid: app.processIdentifier)
+                    done(nil)
+                }
             }
         }
+    }
+
+    /// Calls `then` with the app once it's the frontmost one, checking every 50 ms for up to `within`
+    /// seconds, then waits a moment more for its window to take the keyboard. Nil if it never comes forward.
+    private static func whenFrontmost(_ bundle: String, within: Double, then: @escaping (NSRunningApplication?) -> Void) {
+        let deadline = Date().addingTimeInterval(within)
+        func check() {
+            if let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == bundle {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { then(app) }
+            } else if Date() < deadline {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
+            } else {
+                then(nil)
+            }
+        }
+        DispatchQueue.main.async(execute: check)
     }
 
     /// Brings the tab on `tty` to the front. `done(false)` if it couldn't.
