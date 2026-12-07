@@ -2115,9 +2115,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let sound = menu.addItem(withTitle: "Sound effects", action: #selector(toggleSound(_:)), keyEquivalent: "")
         sound.target = self
         sound.state = SoundFX.enabled ? .on : .off
-        let bubbleItem = menu.addItem(withTitle: "Speech bubbles", action: #selector(toggleBubbles(_:)), keyEquivalent: "")
+        // Speech bubbles: on or off, then the text's font, size, and how much of the message to show.
+        let textMenu = NSMenu()
+        let bubbleItem = textMenu.addItem(withTitle: "Show speech bubbles", action: #selector(toggleBubbles(_:)), keyEquivalent: "")
         bubbleItem.target = self
         bubbleItem.state = showBubbles ? .on : .off
+        textMenu.addItem(.separator())
+        for (heading, key, options) in [("Font", "bubbleFont", BubbleText.fonts), ("Size", "bubbleTextSize", BubbleText.sizes),
+                                        ("Length", "bubbleLength", BubbleText.lengths)] {
+            if heading != "Font" { textMenu.addItem(.separator()) }
+            let h = textMenu.addItem(withTitle: heading, action: nil, keyEquivalent: "")
+            h.isEnabled = false
+            for (title, value) in options {
+                let it = textMenu.addItem(withTitle: title, action: #selector(setBubbleText(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = [key, value]
+                it.indentationLevel = 1
+                bubbleTextItems.append(it)
+            }
+        }
+        textMenu.addItem(.separator())
+        textMenu.addItem(withTitle: "Preview", action: #selector(previewBubbles), keyEquivalent: "").target = self
+        menu.setSubmenu(textMenu, for: menu.addItem(withTitle: "Speech bubbles", action: nil, keyEquivalent: ""))
         let coder = menu.addItem(withTitle: "Pixel coder", action: #selector(toggleCoder(_:)), keyEquivalent: "")
         coder.target = self
         coder.state = Me.enabled ? .on : .off
@@ -2203,6 +2222,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 
     private var snowItems: [NSMenuItem] = []
+    private var bubbleTextItems: [NSMenuItem] = []
+
+    /// Stores one Bubble text choice; bubbles opened from now on use it.
+    @objc private func setBubbleText(_ sender: NSMenuItem) {
+        guard let kv = sender.representedObject as? [String], kv.count == 2 else { return }
+        UserDefaults.standard.set(kv[1], forKey: kv[0])
+    }
 
     /// The `winter` default: missing = follow the dates, YES = always, NO = never.
     @objc private func setSnow(_ sender: NSMenuItem) {
@@ -2220,6 +2246,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let forced = UserDefaults.standard.object(forKey: "winter") as? Bool
         let mode = forced == nil ? 0 : (forced! ? 1 : 2)
         for it in snowItems { it.state = it.tag == mode ? .on : .off }
+        let current = ["bubbleFont": BubbleText.font, "bubbleTextSize": BubbleText.size, "bubbleLength": BubbleText.length]
+        for it in bubbleTextItems {
+            guard let kv = it.representedObject as? [String] else { continue }
+            it.state = current[kv[0]] == kv[1] ? .on : .off
+        }
         stretchItem.isHidden = !model.stretchRunning
         dndItem.title = DoNotDisturb.menuTitle
         dndItem.state = DoNotDisturb.on ? .on : .off
@@ -2257,7 +2288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     @objc private func previewBubbles() {
         let samples: [(NeedKind, String, Double)] = [
             (.permission, "Run this: npm test", 0), (.question, "Which database should the cache use?", 0),
-            (.plan, "", 0), (.done, "I fixed the failing test and added a check for empty input. All 42 tests pass.", 154),
+            (.plan, "", 0), (.done, "I fixed the failing test and added a check for empty input, so the parser no longer crashes on a blank file. "
+                + "All 42 tests pass. I also noticed the retry logic in the uploader swallows errors; want me to look at that next?", 154),
         ]
         for (i, (kind, note, took)) in samples.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4 + Double(i) * 0.9) { [weak self] in
