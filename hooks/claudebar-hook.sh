@@ -5,6 +5,7 @@
 #   event: the hook event's name. Passing it saves parsing it out of the input.
 # Writes ~/.claude/claudebar/sessions/<session_id> as: state since workStart updated tool running
 #   running: 1 between a tool's PreToolUse and its PostToolUse (the tool is still going), else 0.
+#   A tool that needed permission is running again once it's approved.
 # Must stay silent on stdout (UserPromptSubmit output would be added to the prompt), except for
 # PermissionRequest, whose answer from the Touch Bar (Allow, Always, Deny) goes back on stdout.
 #
@@ -270,12 +271,14 @@ ans="$req/$sid.$id.answer"
 # the question then too, so the bar doesn't keep offering Allow / Deny for the rest of the tool's run.
 cleanup() {
   rm -f "$ans"
-  read -r rid < "$req/$sid" 2>/dev/null && [ "$rid" = "$id" ] && rm -f "$req/$sid"
+  read -r rid 2>/dev/null < "$req/$sid" && [ "$rid" = "$id" ] && rm -f "$req/$sid"
 }
+# Which answer it was isn't known here. Most are a yes, so the tool counts as running (after a no,
+# Claude's next hook comes within moments and puts it right).
 gone() {
   cleanup
-  read -r cur _r < "$f" 2>/dev/null && [ "$cur" = "waiting" ] &&
-    printf 'working %s %s %s %s 0\n' "$now" "$work" "$(date +%s)" "${shown:--}" > "$f.tmp" && mv -f "$f.tmp" "$f"
+  read -r cur _r 2>/dev/null < "$f" && [ "$cur" = "waiting" ] &&
+    printf 'working %s %s %s %s 1\n' "$now" "$work" "$(date +%s)" "${shown:--}" > "$f.tmp" && mv -f "$f.tmp" "$f"
   exit 0
 }
 trap gone HUP INT TERM PIPE
@@ -283,9 +286,9 @@ a=""; n=0
 while [ $n -lt 2700 ]; do
   if [ -f "$ans" ]; then read -r a < "$ans"; break; fi
   kill -0 "$PPID" 2>/dev/null || break                 # Claude Code itself has quit
-  read -r cur _r < "$f" 2>/dev/null || cur=""
+  read -r cur _r 2>/dev/null < "$f" || cur=""
   [ "$cur" = "waiting" ] || break
-  if ! read -r rid < "$req/$sid" 2>/dev/null; then
+  if ! read -r rid 2>/dev/null < "$req/$sid"; then
     # Withdrawn by the app: you pressed Esc in Claude Code, which runs no hook after it.
     printf 'idle %s %s %s - 0\n' "$now" "$now" "$(date +%s)" > "$f.tmp" && mv -f "$f.tmp" "$f"
     break
@@ -304,6 +307,12 @@ case "$a" in
           else printf '%s{"behavior":"allow"}}}\n' "$out"; fi ;;
   deny)   printf '%s{"behavior":"deny","message":"The user said no from the Touch Bar."}}}\n' "$out" ;;
 esac
-# Answered: Claude carries on (the next hook fills in what it's doing).
-case "$a" in allow|always|deny) printf 'working %s %s %s %s 0\n' "$now" "$work" "$(date +%s)" "${shown:--}" > "$f.tmp" && mv -f "$f.tmp" "$f" ;; esac
+# Answered: Claude carries on (the next hook fills in what it's doing). An approved tool runs now, so
+# it counts as running until its PostToolUse: a long one gets the coffee mug like any other.
+case "$a" in
+  allow|always) ran=1 ;;
+  deny) ran=0 ;;
+  *) exit 0 ;;
+esac
+printf 'working %s %s %s %s %s\n' "$now" "$work" "$(date +%s)" "${shown:--}" "$ran" > "$f.tmp" && mv -f "$f.tmp" "$f"
 exit 0
