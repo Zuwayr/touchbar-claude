@@ -9,6 +9,7 @@ struct SessionDetails: Equatable {
     var lastReply: Date?
     var project = ""
     var branch = ""
+    var runningAgents = 0     // subagents still running, background ones included
 
     var modelName: String { Self.prettyModel(model) }
 
@@ -35,7 +36,15 @@ final class TranscriptReader {
         var offset: UInt64 = 0
         var details = SessionDetails()
         var tail = Data()
+        var agents: [String: Date] = [:]  // subagent tool_use ids still running, and when each started
     }
+    /// Transcripts can reach hundreds of MB. The first time, only the latest few MB are read.
+    static let firstReadLimit: UInt64 = 4 << 20
+    /// How long a subagent counts as running at most (the bar's own limit for a working session).
+    static let agentGiveUp: TimeInterval = 20 * 60
+    /// A background subagent's end: Claude Code reports it with a task notification.
+    private static let finishedTask = try! NSRegularExpression(pattern:
+        "<tool-use-id>([^<]+)</tool-use-id>[\\s\\S]*?<status>\\w+</status>")
     private var cache: [String: Cache] = [:]
     private let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -50,20 +59,34 @@ final class TranscriptReader {
         var c = cache[path] ?? Cache()
         let size = (try? fh.seekToEnd()) ?? 0
         if size < c.offset { c = Cache() }   // file was rewritten
+        // The first time, a long transcript is read from its last few MB (what the bar needs is
+        // recent), starting at the next whole line. After that only what's been appended.
+        var skipPartial = false
+        if c.offset == 0 && size > Self.firstReadLimit {
+            c.offset = size - Self.firstReadLimit
+            skipPartial = true
+        }
         if size > c.offset {
             try? fh.seek(toOffset: c.offset)
             let new = fh.readDataToEndOfFile()
             c.offset += UInt64(new.count)
             var lines = (c.tail + new).split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            if skipPartial && lines.count > 1 { lines.removeFirst() }
             c.tail = Data(lines.removeLast())   // keep any half-written last line for next time
             for line in lines where !line.isEmpty { apply(Data(line), to: &c) }
         }
+        // A subagent whose end was never recognised would keep its session busy for good: give up
+        // on any that started longer ago than a working session is trusted for.
+        let giveUp = Date().addingTimeInterval(-Self.agentGiveUp)
+        c.agents = c.agents.filter { $0.value > giveUp }
+        c.details.runningAgents = c.agents.count
         cache[path] = c
         return c.details
     }
 
     private func apply(_ line: Data, to c: inout Cache) {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+        noteAgents(obj, line, &c)
         if (obj["isSidechain"] as? Bool) == true { return }   // subagent traffic: not the main context
         if obj["subtype"] as? String == "compact_boundary" { c.details.contextTokens = 0 }   // unknown until the next reply
         guard obj["type"] as? String == "assistant", let msg = obj["message"] as? [String: Any],
@@ -75,6 +98,42 @@ final class TranscriptReader {
         c.details.lastReply = (obj["timestamp"] as? String).flatMap(iso.date)
         let ctx = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens")
         if ctx > 0 { c.details.contextTokens = ctx }
+    }
+
+    /// Keeps count of running subagents (from @Varun1102's fork). A subagent starts with a Task or
+    /// Agent tool call. An ordinary one ends when its result comes back; a background one answers
+    /// at once ("Async agent launched") and ends with a task notification, which can appear in
+    /// several kinds of record, so that is looked for in the raw line.
+    private func noteAgents(_ obj: [String: Any], _ line: Data, _ c: inout Cache) {
+        defer { c.details.runningAgents = c.agents.count }
+        if !c.agents.isEmpty, var raw = String(data: line, encoding: .utf8), raw.contains("tool-use-id") {
+            raw = raw.replacingOccurrences(of: "\\u003c", with: "<").replacingOccurrences(of: "\\u003e", with: ">")
+                .replacingOccurrences(of: "\\/", with: "/")      // some JSON writers escape slashes
+            for m in Self.finishedTask.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
+                if let r = Range(m.range(at: 1), in: raw) { c.agents[String(raw[r])] = nil }
+            }
+        }
+        if (obj["isSidechain"] as? Bool) == true { return }
+        guard let msg = obj["message"] as? [String: Any], let content = msg["content"] as? [[String: Any]] else { return }
+        switch obj["type"] as? String {
+        case "assistant":
+            for b in content where b["type"] as? String == "tool_use" {
+                let name = b["name"] as? String ?? ""
+                if name == "Task" || name == "Agent", let id = b["id"] as? String {
+                    c.agents[id] = (obj["timestamp"] as? String).flatMap(iso.date) ?? Date()
+                }
+            }
+        case "user":
+            for b in content where b["type"] as? String == "tool_result" {
+                guard let id = b["tool_use_id"] as? String, c.agents[id] != nil else { continue }
+                let text = (b["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+                    ?? b["content"] as? String ?? ""
+                if !text.hasPrefix("Async agent launched") { c.agents[id] = nil }
+            }
+        default:
+            break
+        }
+        if c.agents.count > 50 { c.agents.removeAll() }   // something went wrong: don't keep it busy forever
     }
 }
 

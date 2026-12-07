@@ -77,6 +77,8 @@ fi
 ./build.sh
 
 # Install the app outside the project folder, so moving or deleting the folder doesn't break it.
+# The login item restarts the app if it stops, so take it down first; it's loaded again below.
+if [ -f "$AGENT" ]; then launchctl unload "$AGENT" 2>/dev/null || true; fi
 pkill -x TouchbarClaude 2>/dev/null || true
 mkdir -p "$APP_DIR"
 rm -rf "$APP"
@@ -103,6 +105,7 @@ if [ "$1" = "--login" ] || [ -f "$AGENT" ]; then
   <key>Label</key><string>com.touchbarclaude.app</string>
   <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/TouchbarClaude</string></array>
   <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict></plist>
 PLIST
   launchctl unload "$AGENT" 2>/dev/null || true
