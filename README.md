@@ -77,6 +77,7 @@ It also reacts when something happens:
 - **Okay, not that:** shrugs when you say no to a tool.
 - **Hello!** and **Bye!**: waves when a session starts and when one ends.
 - **After midnight** (until 5): wears a nightcap.
+- **Remote Control on:** when the session has Remote Control turned on (`/remote-control`), he holds his phone up and waves, then keeps it in hand while he waits, glancing at it now and then. A little phone badge in the top-left corner shows it's on whatever he's doing. It's read from Claude Code's own session files in `~/.claude/sessions`, so there's nothing to set up.
 - **6 7!** when a session's context crosses 67%, or Claude finishes in exactly 1m 7s: both hands out, bobbing up and down, with a little 6 and 7 riding on them.
 
 #### Background subagents
@@ -89,7 +90,7 @@ When Claude starts subagents in the background and ends its turn, the session ke
 
 With more than one Claude session open:
 
-- **One big mascot, plus buddies.** The big mascot shows one session. Each other session gets a little buddy at the right end of the bar: hammering, shrugging with a **?** when it needs you, hopping when it's done, or dimmed while it waits for a prompt. Up to 4 buddies show at once.
+- **One big mascot, plus buddies.** The big mascot shows one session. Each other session gets a little buddy at the right end of the bar: hammering, shrugging with a **?** when it needs you, hopping when it's done, or standing by while it waits for your next prompt. Left waiting more than 45 seconds, it dozes off with a little zzz. A buddy whose session has Remote Control on holds a phone instead (or wears a phone badge while it's busy). Up to 4 buddies show at once.
 - **A colour per session.** The first is Claude orange, then blue, green, purple, pink and yellow. To see which terminal is which, look at the bottom of Claude Code: the status line shows a dot in that session's colour, like **● blue**. (Terminal sessions only, since the VS Code extension panel and the Claude app don't run a status line. If you use your own status line, see [Already have a status line?](#already-have-a-status-line).)
 - **Which project?** With more than one session, the bar's text starts with the big mascot's project, like **touchbar-claude · Running a command · 2m**.
 - **Tap a buddy** to jump to that session and make it the big mascot. It stays there until it ends, stepping aside only while another session needs you.
