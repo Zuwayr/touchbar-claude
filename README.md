@@ -185,7 +185,7 @@ While Claude works in Terminal, iTerm2 or Ghostty, a **Stop** button sits on the
 
 ## Pages: commands and stats (⌐■_■)
 
-Three buttons on the right of the bar switch pages:
+One button on the right of the bar cycles through the pages, showing the one a tap goes to next (mascot → / → stats → mascot). Press and hold it to pick any page from a bar of all three:
 
 - **Mascot:** everything above.
 - **/ (commands):** every slash command you can use: Claude Code's own, your project's commands and skills, yours in `~/.claude`, and your plugins' and claude.ai-synced skills. Slide to scroll and tap one to type it into the session you're using (or the one the bar is about), which is brought forward first. It's typed without pressing Return unless you turn on **Run slash commands right away**. Commands that only work in a terminal are left out for the VS Code extension panel and the Claude app.
@@ -195,7 +195,7 @@ When Claude needs you, the bar jumps back to the mascot page.
 
 The / page types into whatever has the keyboard focus in that app, so keep your cursor in Claude, not in a file.
 
-On a 13-inch MacBook Pro the Touch Bar is narrower, so the page is shrunk to keep the buttons in view. To change its width: `defaults write com.touchbarclaude.app pageWidth -float 480`, then restart Touchbar Claude.
+On a 13-inch MacBook Pro the Touch Bar is narrower, so the page is shrunk to keep the button in view. To change its width: `defaults write com.touchbarclaude.app pageWidth -float 480`, then restart Touchbar Claude.
 
 <br>
 
