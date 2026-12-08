@@ -121,6 +121,23 @@ final class StatusModel {
         return live.first { $0.id == p }
     }
     private var colors: [String: Int]?
+
+    // Away (from @BlueCheeseburger's fork): no keyboard or mouse for a while and the mascot curls up
+    // with zzz (only while Claude is idle). When you're back it wakes up, and waves with a check if a
+    // session finished while you were gone. Touch Bar taps count as being here. This is on top of
+    // the quiet-spell doze above, which needs no input at all to be silent for `napAfter`.
+    static var awayAfter: Double { (UserDefaults.standard.object(forKey: "awayMinutes") as? Double ?? 5) * 60 }
+    private var awaySince: Double?                          // wall clock: when you went quiet
+    private var awayStart = 0.0                             // CACurrentMediaTime when the curl-up began
+    private var lastTouch = 0.0                             // wall clock of the last Touch Bar touch
+    private var welcome: (start: Double, until: Double, finished: [Session])?
+    /// The Mac reports it's running warm or hotter (ProcessInfo thermal state "fair" and up).
+    private(set) var hot = false
+    private var compaction: (start: Double, sid: String, pre: Int?, post: Int?)?
+    private var celebrated = Set<String>()                  // compactions already played
+    private var lastCompactCheck = 0.0
+    private var awayPreview: (start: Double, welcome: Bool)?
+    private var awayShown = false                           // the curled-up mascot is on screen
     private static let colorDir = dir.deletingLastPathComponent().appendingPathComponent("colors")
 
     func tick() {
@@ -167,6 +184,10 @@ final class StatusModel {
             if now < p.until { m = p.mood } else { endPreview() }
         }
         setMood(m)
+        updatePresence(now)
+        checkCompactions(now)
+        hot = UserDefaults.standard.bool(forKey: "forceHot")
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.fair.rawValue
         let focus = focusSession.flatMap { f in live.contains { $0.id == f.id } ? f : nil }
         mainId = (focus ?? live.max { $0.updated < $1.updated } ?? focusSession)?.id
         assignColors()
@@ -272,6 +293,71 @@ final class StatusModel {
         napStart = CACurrentMediaTime()
     }
 
+    // MARK: Away, welcome back and compaction (from @BlueCheeseburger's fork)
+
+    /// The Touch Bar was touched: that counts as being here.
+    func noteTouch() { lastTouch = Date().timeIntervalSince1970 }
+
+    /// Seconds since the last key press, click, scroll or mouse move anywhere. macOS gives only the
+    /// time, never which key, and it needs no permission.
+    static func secondsSinceInput() -> Double {
+        let kinds: [CGEventType] = [.keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown,
+                                    .otherMouseDown, .leftMouseDragged, .scrollWheel]
+        return kinds.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? 0
+    }
+
+    private func updatePresence(_ now: Double) {
+        guard preview == nil else { return }
+        let wall = Date().timeIntervalSince1970
+        let quiet = min(Self.secondsSinceInput(), wall - lastTouch)
+        if quiet >= Self.awayAfter {
+            if awaySince == nil { awaySince = wall - quiet }
+            let showing = mood == .idle
+            if showing && !awayShown { awayStart = now }     // (re)start the curl-up
+            awayShown = showing
+        } else if let since = awaySince {
+            awaySince = nil
+            let wasShown = awayShown
+            awayShown = false
+            guard wasShown else { return }                   // only a napping mascot needs waking
+            wake()
+            let finished = sessions.filter { $0.state == "done" && $0.since >= since }
+            welcome = (now, now + (finished.isEmpty ? welcomeShort : welcomeLong), finished)
+        }
+    }
+
+    /// Looks for a fresh "compact_boundary" in recently active sessions' transcripts (once a second).
+    /// Claude writes it right after compacting, in the desktop app and in Terminal alike.
+    private func checkCompactions(_ now: Double) {
+        guard preview == nil, now - lastCompactCheck >= 1 else { return }
+        lastCompactCheck = now
+        let wall = Date()
+        for s in sessions where wall.timeIntervalSince1970 - s.updated < 3600 {
+            guard let path = Self.metaLines(s.id).first, !path.isEmpty,
+                  let lc = transcriptInfo(path)?.lastCompact else { continue }
+            let key = "\(s.id)@\(lc.at.timeIntervalSince1970)"
+            guard !celebrated.contains(key) else { continue }
+            celebrated.insert(key)
+            if wall.timeIntervalSince(lc.at) < 60 { compaction = (now, s.id, lc.pre, lc.post) }
+        }
+    }
+
+    /// Previews: curled up asleep, or waking up and waving with a check.
+    func previewAway(welcome: Bool) {
+        startPreview(.idle)
+        awayPreview = (CACurrentMediaTime(), welcome)
+    }
+
+    func previewCompaction() {
+        startPreview(.working)
+        compaction = (CACurrentMediaTime(), "", 168_000, 41_000)
+    }
+
+    static func minutes(_ s: Double) -> String {
+        let m = max(1, Int(max(0, s) / 60))
+        return m < 60 ? "\(m)m" : "\(m / 60)h \(m % 60)m"
+    }
+
     // MARK: 6 7
 
     /// "6 7!": the mascot does the six-seven hands when a session's context crosses 67%, or when
@@ -316,7 +402,7 @@ final class StatusModel {
     }
 
     func startPreview(_ m: Mood, warning: Warning? = nil) {
-        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil
+        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil; awayPreview = nil
         if m == .waiting { SoundFX.needsYou.play() }
         if m == .done { SoundFX.done.play() }
         preview = (m, warning, CACurrentMediaTime() + (m == .done ? 20 : 12))
@@ -327,7 +413,7 @@ final class StatusModel {
 
     private func endPreview() {
         preview = nil
-        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil
+        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil; awayPreview = nil
         wake()
     }
 
@@ -1130,7 +1216,11 @@ final class StatusModel {
     var frameRate: Double {
         if preview != nil || petStart != nil || moment != nil || stretchOffer != nil { return 30 }
         if Me.enabled && (Me.busy || typingLevel() > 0) { return 24 }   // the coder reacting or typing along
+        let tnow = CACurrentMediaTime()
+        if compaction != nil || welcome.map({ tnow < $0.until }) == true { return 30 }
+        if awayShown { return tnow - awayStart < 3 ? 24 : 8 }     // curling up needs a smooth rate, sleeping doesn't
         if napStart != nil { return 8 }
+        if hot && !working.isEmpty { return 30 }
         let wall = Date().timeIntervalSince1970
         if wall - byeAt < 3 || events.values.contains(where: { wall - $0.at < $0.kind.duration + 0.5 }) { return 30 }
         if mood != .idle || !working.isEmpty || !waiting.isEmpty || !done.isEmpty { return 24 }
@@ -1236,6 +1326,52 @@ final class StatusModel {
         }
         controls(&s)
         if ask != nil && s.mood == .waiting { return s }
+        let tnow = CACurrentMediaTime()
+        // A fresh compaction: smack the stack flat, whatever else it was doing (never over a question).
+        if let c = compaction, s.mood != .waiting {
+            let t = tnow - c.start
+            if t < compactLength {
+                s.compaction = t
+                if s.roaming { s.roaming = false; s.slideFrom = 0; s.buddies = buddies() }
+                s.still = false
+                if t < 2.6 {
+                    s.title = "Compacting..."
+                    s.subtitle = c.pre.map { "The conversation hit \(compactTokens($0)) tokens" } ?? "Making room in the conversation"
+                } else {
+                    s.title = "Compacted!"
+                    s.subtitle = "Made room in the conversation"
+                    if let pre = c.pre, let post = c.post { s.subtitle = "\(compactTokens(pre)) → \(compactTokens(post)) tokens" }
+                }
+                return s
+            }
+            compaction = nil
+        }
+        // Away: curled up with zzz. Back again: wakes with a jolt, and waves if something finished.
+        if s.mood == .idle, s.reaction == nil {
+            var awayT: Double?, wakeT: Double?, wave = false, sub = ""
+            if let p = awayPreview {
+                if p.welcome { wakeT = fmod(tnow - p.start, welcomeLong + 1.5); wave = true; sub = "Finished while you were away · 3m ago" }
+                else { awayT = tnow - p.start; sub = "Away for 12m · wake me if you need me" }
+            } else if awayShown, awaySince != nil {
+                awayT = tnow - awayStart
+                sub = "Away for \(Self.minutes(Date().timeIntervalSince1970 - (awaySince ?? 0))) · wake me if you need me"
+            } else if let w = welcome {
+                if tnow < w.until {
+                    wakeT = tnow - w.start
+                    let f = w.finished
+                    wave = !f.isEmpty
+                    sub = "Ready when you are"
+                    if f.count > 1 { sub = "\(f.count) sessions finished while you were away" }
+                    else if let one = f.first { sub = "Finished while you were away · \(Self.minutes(Date().timeIntervalSince1970 - one.since)) ago" }
+                } else { welcome = nil }
+            }
+            if awayT != nil || wakeT != nil {
+                s.away = awayT; s.welcome = wakeT; s.wave = wave
+                if !s.roaming { s.title = awayT != nil ? "Napping" : "Welcome back!"; s.subtitle = sub }
+                s.nap = nil
+                return s
+            }
+        }
         // Stays put (no strolling) while a prompt, a timer or the end-of-timer stretch is on screen.
         if s.mood == .idle && (stretchEnds != nil || stretchOffer != nil || moment?.kind == .stretch) { s.still = true }
         if let six = sixSeven {
@@ -1353,6 +1489,12 @@ final class StatusModel {
             if var r = s.reaction {
                 if isPreview && r.kind == .streak { r.count = 3; s.reaction = r }
                 (s.title, s.subtitle) = Self.reactionText(r, tool: isPreview ? "Bash" : w.first?.tool ?? "")
+            } else if hot && !isPreview && [.build, .think, .terminal].contains(s.tool) {
+                // The Mac runs warm: the hammer gives way to a fan (a long command's coffee break stays).
+                s.tool = .build
+                s.hot = true
+                s.title = "Phew, it's hot"
+                s.subtitle = "Your Mac is running warm · " + sub
             }
             return s
         case .done:
@@ -1592,6 +1734,7 @@ final class MascotView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: compact ? 46 : Self.fullWidth, height: 30) }
 
     @objc private func tapped(_ g: NSClickGestureRecognizer) {
+        model.noteTouch()                              // a touch counts as being here
         if swallowTap { swallowTap = false; return }   // the finger-up that ended a long press
         // The coder on the right has his own reactions, whatever Claude is doing.
         if onCoder(g.location(in: self)) { Me.tap(); return }
@@ -1605,6 +1748,7 @@ final class MascotView: NSView {
     private var strokeOnCoder = false
 
     @objc private func held(_ g: NSPressGestureRecognizer) {
+        if g.state == .began { model.noteTouch() }
         guard g.state == .began, !model.isPetted, !onCoder(g.location(in: self)) else { return }
         swallowTap = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
@@ -1628,6 +1772,7 @@ final class MascotView: NSView {
         let x = g.location(in: self).x
         switch g.state {
         case .began:
+            model.noteTouch()
             stroke = (x, 0, 0)
             swallowTap = true              // a stroke is not a tap
             strokeOnCoder = onCoder(g.location(in: self))
@@ -2187,6 +2332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             it.representedObject = w
         }
         previewMenu.addItem(withTitle: "Napping", action: #selector(previewNap), keyEquivalent: "").target = self
+        previewMenu.addItem(withTitle: "Away (curled up)", action: #selector(previewAway), keyEquivalent: "").target = self
+        previewMenu.addItem(withTitle: "Welcome back (waves)", action: #selector(previewWelcome), keyEquivalent: "").target = self
+        previewMenu.addItem(withTitle: "Compacted (smack the stack)", action: #selector(previewCompacted), keyEquivalent: "").target = self
         for (title, kind) in [("Stretch break", StatusModel.Moment.stretch), ("Morning yawn", .yawn)] {
             let it = previewMenu.addItem(withTitle: title, action: #selector(previewMoment(_:)), keyEquivalent: "")
             it.target = self
@@ -2417,6 +2565,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     @objc private func previewNap() {
         showStatus()
         model.previewNap()
+    }
+
+    @objc private func previewAway() {
+        showStatus()
+        model.previewAway(welcome: false)
+    }
+
+    @objc private func previewWelcome() {
+        showStatus()
+        model.previewAway(welcome: true)
+    }
+
+    @objc private func previewCompacted() {
+        showStatus()
+        model.previewCompaction()
     }
 
     @objc private func previewWarning(_ sender: NSMenuItem) {
