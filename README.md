@@ -115,6 +115,20 @@ Where a tap takes you:
 
 After 2 minutes with nothing happening, the mascot dozes off where it stands. It wakes when Claude gets busy, a session starts or ends, or you tap, hold or pet it.
 
+#### Away
+
+No keyboard or mouse for 5 minutes while Claude is idle, and the mascot curls up with a little zzz. When you're back it wakes with a jolt, and if a session finished while you were gone it waves with a green ✓. Touch Bar taps count as being there. macOS only says how long ago you last pressed a key (never which key), so it needs no permission. For a different time: `defaults write com.touchbarclaude.app awayMinutes -float 10`, then restart Touchbar Claude.
+
+#### Running hot
+
+When macOS says your Mac is running warm or hotter while Claude works, the mascot hammers a couple of times, puts the hammer down and fans itself, with sweat and flushed cheeks. To see it on a cool Mac: `defaults write com.touchbarclaude.app forceHot -bool true` (undo with `defaults delete com.touchbarclaude.app forceHot`).
+
+#### Compacting
+
+When Claude compacts a long conversation, the mascot smacks a messy stack of papers flat three times, ties it with a band and shows how much smaller it got (for example 168k → 41k tokens). It notices the compaction in the session's transcript, so it works in the Claude desktop app and in Terminal.
+
+All three are in **Preview animation** (Away, Welcome back, Compacted) except the hot one.
+
 #### Easy on the battery
 
 The bar only draws as often as what's on it needs: smoothly while Claude works, far less while it waits or naps, and not at all while the display is asleep or the screen is locked.
@@ -412,6 +426,7 @@ This removes the hooks, the status line and the app's data. To also remove the s
 - [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
 - [@Varun1102](https://github.com/Varun1102) worked out background subagent tracking, reading only the end of huge transcripts and restarting after a crash ([their fork](https://github.com/Varun1102/touchbar-claude)).
 - [@sabuz796](https://github.com/sabuz796) drew the app icon from the mascot ([their fork](https://github.com/sabuz796/touchbar-claude)).
+- [@BlueCheeseburger](https://github.com/BlueCheeseburger) made the mascot nap when you're away, fan itself when the Mac runs hot and smack the papers on compaction ([their fork](https://github.com/BlueCheeseburger/touchbar-claude)).
 - [@Zuwayr](https://github.com/Zuwayr) brought these together and added tool costumes, reactions, buddies with session colours, jumping to and following sessions across Terminal and VS Code, and sound effects.
 
 <br>
