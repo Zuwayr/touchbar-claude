@@ -136,6 +136,7 @@ final class StatusModel {
         lastPoll = now
         Self.metaCache = [:]                     // re-read each session's details once per poll
         sessions = Self.readSessions()
+        checkRemote(now)
         detectInterrupts(now)
         cleanUp(now)
         keepBusyForSubagents()
@@ -346,6 +347,46 @@ final class StatusModel {
         }
     }
 
+    // MARK: Remote Control
+
+    /// Sessions with Remote Control on. Claude Code keeps a file per running session in
+    /// ~/.claude/sessions/<pid>.json and adds a bridgeSessionId to it while Remote Control is on.
+    private(set) var remoteIds: Set<String> = []
+    /// When Remote Control came on for a session (only once the app has seen it off): plays the hello.
+    private var remoteSince: [String: Double] = [:]
+    private var lastRemoteCheck = 0.0
+    private var remoteScanned = false
+    private var remotePreview = 0.0
+    static let remoteLinkTime = 3.2
+    private static let claudeSessions = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+
+    private func checkRemote(_ now: Double) {
+        guard now - lastRemoteCheck >= 2 else { return }
+        lastRemoteCheck = now
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.claudeSessions, includingPropertiesForKeys: nil)) ?? []
+        var ids = Set<String>()
+        for url in files where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let sid = j["sessionId"] as? String,
+                  let bridge = j["bridgeSessionId"] as? String, !bridge.isEmpty,
+                  let pid = j["pid"] as? Int,
+                  kill(pid_t(pid), 0) == 0 || errno == EPERM      // a file left behind by a crash doesn't count
+            else { continue }
+            ids.insert(sid)
+        }
+        for id in ids.subtracting(remoteIds) where remoteScanned { remoteSince[id] = now; wake() }
+        for id in remoteIds.subtracting(ids) { remoteSince[id] = nil }
+        remoteIds = ids
+        remoteScanned = true
+    }
+
+    /// Plays Remote Control coming on, then holding the phone, whatever is really on.
+    func previewRemote() {
+        startPreview(.idle)
+        remotePreview = CACurrentMediaTime() + 12
+    }
+
     /// Shows the nightcap for a while, whatever the time.
     private var nightcapPreview = 0.0
     func previewNightcap() {
@@ -451,11 +492,12 @@ final class StatusModel {
         if let start = buddiesPreview {
             let t = CACurrentMediaTime() - start
             return [Buddy(id: "", mood: .waiting, t: t, color: 1), Buddy(id: "", mood: .done, t: t, color: 2),
-                    Buddy(id: "", mood: .idle, t: t, color: 3)]
+                    Buddy(id: "", mood: .idle, t: t + 50, color: 3), Buddy(id: "", mood: .idle, t: t, color: 4, remote: true)]
         }
         let now = Date().timeIntervalSince1970
         return live.filter { $0.id != mainId }.sorted { color(of: $0.id) < color(of: $1.id) }.prefix(4).map {
-            Buddy(id: $0.id, mood: sessionMood($0), t: now - $0.since, reaction: reaction(of: $0.id), color: color(of: $0.id))
+            Buddy(id: $0.id, mood: sessionMood($0), t: now - $0.since, reaction: reaction(of: $0.id), color: color(of: $0.id),
+                  remote: remoteIds.contains($0.id))
         }
     }
 
@@ -1235,7 +1277,18 @@ final class StatusModel {
             s.pinned = locked && mainId == pinned
         }
         controls(&s)
+        let now = CACurrentMediaTime()
+        let previewingRemote = now < remotePreview
+        s.remote = previewingRemote || (preview == nil && mainId.map(remoteIds.contains) == true)
         if ask != nil && s.mood == .waiting { return s }
+        // Remote Control just came on: holds up the phone and waves for a moment.
+        let linkStart = previewingRemote ? remotePreview - 12 : mainId.flatMap { remoteSince[$0] }
+        if s.remote, s.mood != .waiting, let start = linkStart, now - start < Self.remoteLinkTime {
+            s.remoteLink = now - start
+            s.roaming = false; s.slideFrom = 0; s.still = false
+            s.title = "Remote Control on"; s.subtitle = "Claude's on your phone too"
+            return s
+        }
         // Stays put (no strolling) while a prompt, a timer or the end-of-timer stretch is on screen.
         if s.mood == .idle && (stretchEnds != nil || stretchOffer != nil || moment?.kind == .stretch) { s.still = true }
         if let six = sixSeven {
@@ -2203,7 +2256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                       [("Committed!", "commit"), ("Tests passed!", "tests"), ("Oops", "oops"),
                        ("Pushed! (rocket)", "push"), ("Commit streak (fireworks)", "streak"), ("Permission denied", "denied"),
                        ("Hello (new session)", "hello"), ("Bye (session ended)", "bye")],
-                      [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies")],
+                      [("Nightcap (after midnight)", "nightcap"), ("Several sessions", "buddies"), ("Remote Control (phone)", "remote")],
                       [("Permission question (Allow / Deny)", "ask"), ("Stop button", "stop"), ("6 7", "sixseven")]] {
             previewMenu.addItem(.separator())
             for (title, key) in group {
@@ -2385,6 +2438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case "hello": model.previewReaction(.hello)
         case "bye": model.previewReaction(.bye)
         case "nightcap": model.previewNightcap()
+        case "remote": model.previewRemote()
         case "ask": model.previewControls(ask: true)
         case "sixseven": model.previewSixSeven()
         case "stop": model.previewControls(ask: false)

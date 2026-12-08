@@ -50,7 +50,7 @@ enum ReactionKind: String {
 struct Reaction { var kind: ReactionKind; var t: Double; var count = 1 }
 
 /// Another running session, shown as a small mascot at the end of the bar.
-struct Buddy { var id: String; var mood: Mood; var t: Double; var reaction: Reaction?; var color = 0 }
+struct Buddy { var id: String; var mood: Mood; var t: Double; var reaction: Reaction?; var color = 0; var remote = false }
 
 /// One colour per running session, so you can tell them apart. The first keeps Claude's orange.
 enum SessionColor {
@@ -97,6 +97,8 @@ struct Scene {
     var nightcap = false             // working past midnight
     var buttons: [BarButton] = []    // Allow / Deny, or Stop: drawn by the view, left of the buddies
     var typing: Double = 0           // 0...1: you're typing in Claude's window (the coder types along)
+    var remote = false               // Remote Control is on: a phone badge, and a phone in hand while idle
+    var remoteLink: Double?          // seconds since Remote Control came on: holds the phone up and waves
 }
 
 // MARK: - Geometry & palette
@@ -537,6 +539,31 @@ private func coffeePose(_ t: Double) -> Pose {
     return p
 }
 
+/// Remote Control came on: holds the phone up high, waves with the other hand, then lowers it.
+private func phoneUpPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t)
+    p.eyes = .happy
+    let up = CGFloat(power2Out(seg(t, 0, 0.35)) * (1 - power2InOut(seg(t, 2.7, 3.2))))
+    p.rArm.rot = -15 * up
+    p.rArm.dy = -7 * up                                      // lifted up, screen facing out
+    p.rArm.dx = 3 * up
+    p.lArm.rot = (50 + CGFloat(22 * sin(t * 11))) * up      // waving
+    p.bodyDY = -CGFloat(2 * abs(sin(t * 5.5))) * up
+    p.eyeDX = 3 * up; p.eyeDY = -3 * up                      // looking up at it
+    return p
+}
+
+/// Every few seconds it lifts the phone a little and has a look at it.
+private func glanceAtPhone(_ p: inout Pose, _ t: Double) {
+    let u = fmod(t, 7)
+    let k = CGFloat(power2InOut(seg(u, 4.4, 4.8)) * (1 - power2InOut(seg(u, 6.1, 6.5))))
+    p.rArm.rot -= 28 * k
+    p.rArm.dy -= 3 * k
+    p.eyeDX = p.eyeDX * (1 - k) + 4 * k
+    p.eyeDY = p.eyeDY * (1 - k) + 2 * k
+}
+
 /// Pushed: jumps for joy, pointing up at the rocket.
 private func cheerPose(_ t: Double) -> Pose {
     var p = happyPose(t)
@@ -778,6 +805,9 @@ enum Renderer {
         nightcap = false                           // the buddies never wear the big mascot's nightcap
         if !compact { drawBuddies(c, bounds: bounds, scene.buddies, rightInset: reserve) }
         if !compact && scene.pinned { drawPinBadge(c, at: CGPoint(x: bounds.minX + 2, y: bounds.minY + 2)) }
+        if !compact && scene.remote {
+            drawPhoneBadge(c, at: CGPoint(x: bounds.minX + (scene.pinned ? 13 : 2), y: bounds.minY + 2), t: CACurrentMediaTime())
+        }
 
         c.saveGState()
         c.clip(to: bounds)
@@ -934,6 +964,12 @@ enum Renderer {
             drawReaction(c, r, compact: compact)
             return
         }
+        if let lt = sc.remoteLink {
+            var p = phoneUpPose(lt)
+            p.gx = compact ? 0 : idleX
+            drawMascot(c, p, prop: drawPhone(lt, loud: true))
+            return
+        }
         switch sc.mood {
         case .idle:
             var p: Pose
@@ -988,7 +1024,12 @@ enum Renderer {
                 return
             }
             applyHealth(&p, sc.health, t)
-            drawMascot(c, p)
+            if sc.remote {
+                glanceAtPhone(&p, t)
+                drawMascot(c, p, prop: drawPhone(t, loud: false))
+            } else {
+                drawMascot(c, p)
+            }
             if sc.health == .tired { drawSnooze(c, t, x: p.gx) }
             if sc.health == .stressed { drawSweat(c, t, x: p.gx) }
 
@@ -1444,11 +1485,12 @@ enum Renderer {
     // MARK: Tired and stressed
 
     /// Pixel "z"s drifting up from the head, growing and fading.
-    private static func drawSnooze(_ c: CGContext, _ t: Double, x: CGFloat) {
+    /// `size` scales the letters: the small buddies need them bigger to be seen at all.
+    private static func drawSnooze(_ c: CGContext, _ t: Double, x: CGFloat, size: CGFloat = 1) {
         let glyph = ["####", "..#.", ".#..", "####"]
         for i in 0..<3 {
             let k = fmod(t / 2.4 + Double(i) / 3, 1)
-            let px = CGFloat(2 + 1.5 * k)
+            let px = CGFloat(2 + 1.5 * k) * size
             let origin = CGPoint(x: x + 102 + CGFloat(18 * k), y: 6 - CGFloat(24 * k))
             c.setFillColor(CGColor(gray: 1, alpha: CGFloat(min(1, 2.5 * (1 - k)) * min(1, 5 * k))))
             for (r, row) in glyph.enumerated() {
@@ -1805,6 +1847,47 @@ enum Renderer {
         }
     }
 
+    /// A phone in the right hand (arm space): a lit screen, and signal arcs pulsing above it.
+    /// `loud`: bigger, brighter arcs, for the moment Remote Control comes on.
+    private static func drawPhone(_ t: Double, loud: Bool) -> (CGContext) -> Void {
+        { c in
+            let x: CGFloat = 100, y: CGFloat = 2, w: CGFloat = 17, h: CGFloat = 28
+            c.setFillColor(C.steel)                                    // the case
+            c.fill(CGRect(x: x, y: y, width: w, height: h))
+            c.setFillColor(C.ink)                                      // the screen
+            c.fill(CGRect(x: x + 3, y: y + 3, width: w - 6, height: h - 8))
+            c.setFillColor(C.clay)                                     // Claude, on the screen, saying something
+            c.fill(CGRect(x: x + 5, y: y + 6, width: 7, height: 7))
+            if fmod(t, 1.2) < 0.8 { c.fill(CGRect(x: x + 5, y: y + 15, width: 4, height: 3)) }
+            // Signal: three arcs over the phone, lighting up from the inside out.
+            let cx = x + w / 2, u: CGFloat = 3.5
+            for i in 0..<3 {
+                let phase = sin(t * (loud ? 7 : 3.5) - Double(i) * 0.9)
+                let a = CGFloat((loud ? 0.6 : 0.35) + (loud ? 0.4 : 0.65) * max(0, phase))
+                c.setFillColor(CGColor(gray: 1, alpha: a))
+                let half = CGFloat(i + 1) * 1.5 * u, top = y - 5 - CGFloat(i) * 1.7 * u
+                c.fill(CGRect(x: cx - half + u, y: top, width: 2 * half - 2 * u, height: u))
+                c.fill(CGRect(x: cx - half, y: top + u, width: u, height: u))
+                c.fill(CGRect(x: cx + half - u, y: top + u, width: u, height: u))
+            }
+            c.setFillColor(C.clay)                                     // the hand, over the bottom of the case (clear of the eye)
+            c.fill(CGRect(x: G.rArm.minX + 11, y: G.rArm.minY + 4, width: 8, height: G.rArm.height - 6))
+        }
+    }
+
+    /// A tiny phone with a blinking signal dot (in points, top-left at `p`): Remote Control is on.
+    private static func drawPhoneBadge(_ c: CGContext, at p: CGPoint, t: Double) {
+        let u: CGFloat = 1.5
+        c.setFillColor(C.steel)
+        c.fill(CGRect(x: p.x, y: p.y + 2 * u, width: 4 * u, height: 6 * u))
+        c.setFillColor(C.ink)
+        c.fill(CGRect(x: p.x + u, y: p.y + 3 * u, width: 2 * u, height: 3 * u))
+        let a = CGFloat(0.35 + 0.65 * max(0, sin(t * 4)))
+        c.setFillColor(CGColor(gray: 1, alpha: a))
+        c.fill(CGRect(x: p.x + 5 * u, y: p.y + u, width: u, height: u))
+        c.fill(CGRect(x: p.x + 6 * u, y: p.y, width: u, height: u))
+    }
+
     // MARK: More reactions
 
     /// Pushed: a little rocket lifts off from the ground on the right and flies off the top.
@@ -1978,6 +2061,8 @@ enum Renderer {
 
     private static let buddySlot: CGFloat = 32
     private static let buddyScale: CGFloat = 0.2
+    /// A buddy waiting for your next prompt stays awake this long, then naps until you get back to it.
+    private static let buddyNapAfter: Double = 45
     /// Where each buddy was last drawn, so a tap can find it.
     private(set) static var buddyHits: [(id: String, minX: CGFloat, maxX: CGFloat)] = []
 
@@ -2018,13 +2103,25 @@ enum Renderer {
                     if t >= 3 { p.eyes = .happy; breathe(&p, t) }
                     drawMascot(c, p)
                 case .idle:
-                    c.setAlpha(0.5)                // waiting for a prompt: dimmed
-                    var p = Pose()
-                    breathe(&p, t); blink(&p, t)
-                    drawMascot(c, p)
+                    if b.remote {                  // Remote Control on: stays up, phone in hand
+                        var p = Pose()
+                        breathe(&p, t); blink(&p, t)
+                        glanceAtPhone(&p, t)
+                        drawMascot(c, p, prop: drawPhone(t, loud: false))
+                    } else if t < buddyNapAfter {  // just finished with you: still awake
+                        var p = Pose()
+                        breathe(&p, t); blink(&p, t)
+                        drawMascot(c, p)
+                    } else {                       // left waiting a while: dozes off
+                        let nt = t - buddyNapAfter
+                        drawMascot(c, napPose(nt))
+                        drawSnooze(c, nt, x: -6, size: 1.8)
+                    }
                 }
             }
             c.restoreGState()
+            // The badge, unless it's already holding the phone.
+            if b.remote && (b.mood != .idle || b.reaction != nil) { drawPhoneBadge(c, at: CGPoint(x: x + buddySlot - 9, y: bounds.minY + 2), t: CACurrentMediaTime()) }
         }
     }
 
