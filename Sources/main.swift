@@ -1507,6 +1507,51 @@ enum SoundFX {
 
 // MARK: - Views
 
+/// The page button on the right of the bar. A plain view rather than an NSButton: a button's own
+/// touch tracking keeps a press-and-hold gesture from ever seeing the touch.
+final class NavButton: NSView {
+    var image: NSImage? { didSet { needsDisplay = true } }
+    var onTap: (() -> Void)?
+    var onHold: (() -> Void)?
+    private var swallowTap = false
+    private var lit = false { didSet { needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.allowedTouchTypes = .direct
+        addGestureRecognizer(tap)
+        let hold = NSPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        hold.allowedTouchTypes = .direct
+        hold.minimumPressDuration = 0.4
+        addGestureRecognizer(hold)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: lit ? 0.36 : 0.21, alpha: 1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        guard let img = image else { return }
+        img.draw(in: NSRect(x: (bounds.width - img.size.width) / 2, y: (bounds.height - img.size.height) / 2,
+                            width: img.size.width, height: img.size.height))
+    }
+
+    @objc private func tapped(_ g: NSClickGestureRecognizer) {
+        if swallowTap { swallowTap = false; return }   // the finger-up that ended a press and hold
+        lit = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in self?.lit = false }
+        onTap?()
+    }
+
+    @objc private func held(_ g: NSPressGestureRecognizer) {
+        guard g.state == .began else { return }
+        swallowTap = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
+        onHold?()
+    }
+}
+
 final class MascotView: NSView {
     let model: StatusModel
     let compact: Bool
@@ -1571,12 +1616,12 @@ final class MascotView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Room for a page, leaving space on the right for the page switcher (112). The 15"/16" Touch Bar
+    /// Room for a page, leaving space on the right for the page switcher (44). The 15"/16" Touch Bar
     /// has about 660 pt for apps, the 13" one (2008 px, not 2170) about 81 pt less.
     /// Override with `defaults write com.touchbarclaude.app pageWidth -float <pt>`.
     static let fullWidth: CGFloat = {
         if let w = UserDefaults.standard.object(forKey: "pageWidth") as? Double, w >= 300 { return CGFloat(w) }
-        return smallTouchBar ? 455 : 540
+        return smallTouchBar ? 565 : 645
     }()
 
     /// 13-inch MacBook Pros with a Touch Bar (2016-2022).
@@ -1686,15 +1731,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     let navId = NSTouchBarItem.Identifier("com.touchbarclaude.nav")
     var bar: NSTouchBar!
 
-    // Pages: the mascot (status), "/" (slash commands) and stats, switched from the right of the bar.
-    enum Page: Int { case status, commands, stats }
+    // Pages: the mascot (status), "/" (slash commands) and stats, cycled by one button on the right of the bar.
+    enum Page: Int, CaseIterable {
+        case status, commands, stats
+        var next: Page { Page(rawValue: (rawValue + 1) % Page.allCases.count)! }
+    }
     private(set) var page: Page = .status
     let pageHost = NSView()
     let commandsPage = CommandsPage(frame: .zero)
     let today = TodayStats()
     var statsView: StatsView!
-    var nav: NSSegmentedControl!
-    static let navWidth: CGFloat = 112
+    var nav: NavButton!
+    static let navWidth: CGFloat = 44
+    /// Press and hold the page button: all three pages laid over the page area, to pick from.
+    /// (Drawn in the page itself: an NSPopoverTouchBarItem never opens on this system-modal bar.)
+    let pagePicker = NSStackView()
+    var pickButtons: [NSButton] = []
+    private var pickerTimeout: DispatchWorkItem?
 
     /// Press Return after typing a command (off: it's typed and you press Return yourself).
     var runCommands: Bool {
@@ -1988,25 +2041,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                 v.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor),
             ])
         }
-        nav = NSSegmentedControl(labels: ["", "/", ""], trackingMode: .selectOne, target: self, action: #selector(navChanged(_:)))
-        nav.setImage(Self.menuIcon(), forSegment: 0)
-        if let chart = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "Stats") {
-            nav.setImage(chart, forSegment: 2)
-        } else {
-            nav.setLabel("Stats", forSegment: 2)
-        }
-        nav.font = .systemFont(ofSize: 17, weight: .semibold)
-        for i in 0..<3 { nav.setWidth((Self.navWidth - 8) / 3, forSegment: i) }
+        nav = NavButton(frame: NSRect(x: 0, y: 0, width: Self.navWidth, height: 30))
+        nav.translatesAutoresizingMaskIntoConstraints = false
         nav.widthAnchor.constraint(equalToConstant: Self.navWidth).isActive = true
+        nav.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        nav.onTap = { [weak self] in
+            guard let self else { return }
+            if !self.pagePicker.isHidden { self.hidePagePicker(); return }   // a tap closes the picker
+            self.setPage(self.page.next)
+        }
+        nav.onHold = { [weak self] in self?.showPagePicker() }
+
+        for (p, name) in zip(Page.allCases, ["Mascot", "Commands", "Stats"]) {
+            let b = NSButton(title: name, image: Self.navIcon(p, arrow: false), target: self, action: #selector(pagePicked(_:)))
+            b.tag = p.rawValue
+            b.imagePosition = .imageLeading
+            b.imageHugsTitle = true
+            pickButtons.append(b)
+            pagePicker.addArrangedSubview(b)
+        }
+        pagePicker.orientation = .horizontal
+        pagePicker.distribution = .fillEqually
+        pagePicker.spacing = 8
+        pagePicker.wantsLayer = true
+        pagePicker.layer?.backgroundColor = NSColor.black.cgColor   // hides the page underneath
+        pagePicker.isHidden = true
+        pagePicker.translatesAutoresizingMaskIntoConstraints = false
+        pageHost.addSubview(pagePicker)
+        NSLayoutConstraint.activate([
+            pagePicker.leadingAnchor.constraint(equalTo: pageHost.leadingAnchor),
+            pagePicker.trailingAnchor.constraint(equalTo: pageHost.trailingAnchor),
+            pagePicker.topAnchor.constraint(equalTo: pageHost.topAnchor),
+            pagePicker.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor),
+        ])
         setPage(.status)
     }
 
     func setPage(_ p: Page) {
         page = p
+        hidePagePicker()
         fullView.isHidden = p != .status
         commandsPage.isHidden = p != .commands
         statsView.isHidden = p != .stats
-        nav.selectedSegment = p.rawValue
+        // The button shows where a tap goes next.
+        nav.image = Self.navIcon(p.next)
+        nav.setAccessibilityLabel(["Show mascot", "Show slash commands", "Show stats"][p.next.rawValue])
         switch p {
         case .commands: loadCommands()
         case .stats: today.refresh(ifOlderThan: 5)
@@ -2014,8 +2093,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         }
     }
 
-    @objc private func navChanged(_ sender: NSSegmentedControl) {
-        setPage(Page(rawValue: sender.selectedSegment) ?? .status)
+    private func showPagePicker() {
+        for b in pickButtons { b.bezelColor = b.tag == page.rawValue ? NSColor(white: 0.42, alpha: 1) : nil }   // the page you're on
+        pagePicker.isHidden = false
+        // Left alone, it closes by itself.
+        pickerTimeout?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.hidePagePicker() }
+        pickerTimeout = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+    }
+
+    private func hidePagePicker() {
+        pickerTimeout?.cancel()
+        pagePicker.isHidden = true
+    }
+
+    @objc private func pagePicked(_ sender: NSButton) {
+        hidePagePicker()
+        setPage(Page(rawValue: sender.tag) ?? .status)
     }
 
     /// The commands for the session you'd be typing into (its app decides which built-ins apply).
@@ -2427,6 +2522,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     /// 22 pt tall with the 18 pt mascot centred (where it sat in the old 18 pt icon), so it has
     /// 2 pt of room to hop when a bubble pops out.
+    /// The page switcher's icon for `page`, in the mascot's pixel style, with a small "›" after it.
+    private static func navIcon(_ page: Page, arrow: Bool = true) -> NSImage {
+        let px: CGFloat = 2, glyph = NSColor(white: 0.88, alpha: 1), dim = NSColor(white: 0.5, alpha: 1)
+        return NSImage(size: NSSize(width: arrow ? 34 : 22, height: 22), flipped: true) { _ in
+            func dot(_ x: CGFloat, _ y: CGFloat, _ c: NSColor) { c.setFill(); NSRect(x: x, y: y, width: px, height: px).fill() }
+            switch page {
+            case .status:
+                menuIcon().draw(in: NSRect(x: -2, y: 0, width: 26, height: 22))
+            case .commands:   // a stepped "/", 5 × 9 pixels
+                for (i, col) in [4, 4, 3, 3, 2, 1, 1, 0, 0].enumerated() { dot(6 + CGFloat(col) * px, 2 + CGFloat(i) * px, glyph) }
+            case .stats:      // three bars on a baseline
+                for (i, h) in [4, 9, 6].enumerated() {
+                    let x = 3 + CGFloat(i) * 3 * px
+                    for y in 0..<h { dot(x, 20 - CGFloat(y + 1) * px, glyph); dot(x + px, 20 - CGFloat(y + 1) * px, glyph) }
+                }
+            }
+            if arrow { for (dx, dy) in [(0, 0), (1, 1), (2, 2), (1, 3), (0, 4)] { dot(26 + CGFloat(dx) * px, 6 + CGFloat(dy) * px, dim) } }
+            return true
+        }
+    }
+
     private static func menuIcon(hop: CGFloat = 0) -> NSImage {
         let img = NSImage(size: NSSize(width: 26, height: 22), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
