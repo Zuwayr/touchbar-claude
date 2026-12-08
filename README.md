@@ -411,6 +411,7 @@ This removes the hooks, the status line and the app's data. To also remove the s
 - [@kespeee](https://github.com/kespeee) made the menu bar speech bubbles ([their fork](https://github.com/kespeee/touchbar-claude)).
 - [@stsak19](https://github.com/stsak19) added the slash command and stats pages, usage shared across sessions and accounts, showing only while Claude is running, the 13-inch layout, stable local signing, the pixel coder and winter mode ([their fork](https://github.com/stsak19/touchbar-claude)).
 - [@Varun1102](https://github.com/Varun1102) worked out background subagent tracking, reading only the end of huge transcripts and restarting after a crash ([their fork](https://github.com/Varun1102/touchbar-claude)).
+- [@sabuz796](https://github.com/sabuz796) drew the app icon from the mascot ([their fork](https://github.com/sabuz796/touchbar-claude)).
 - [@Zuwayr](https://github.com/Zuwayr) brought these together and added tool costumes, reactions, buddies with session colours, jumping to and following sessions across Terminal and VS Code, and sound effects.
 
 <br>
