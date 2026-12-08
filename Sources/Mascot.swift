@@ -97,6 +97,11 @@ struct Scene {
     var nightcap = false             // working past midnight
     var buttons: [BarButton] = []    // Allow / Deny, or Stop: drawn by the view, left of the buddies
     var typing: Double = 0           // 0...1: you're typing in Claude's window (the coder types along)
+    var hot = false                  // building while the Mac runs warm: hammer, then fan
+    var away: Double?                // seconds since it curled up because you're away; nil otherwise
+    var welcome: Double?             // seconds since you came back and it woke up; nil otherwise
+    var wave = false                 // welcome back: something finished while you were away
+    var compaction: Double?          // seconds into the smack-the-stack animation; nil otherwise
     var remote = false               // Remote Control is on: a phone badge, and a phone in hand while idle
     var remoteLink: Double?          // seconds since Remote Control came on: holds the phone up and waves
 }
@@ -141,6 +146,11 @@ private enum C {
     static let flagDark = rgb(0x4A4A4A)   // visible on the black Touch Bar
     static let paper = rgb(0xF4F1EA)
     static let sweat = rgb(0x6FB7E8)
+    static let sweatShine = rgb(0xCFEAFA)
+    static let cheek = CGColor(srgbRed: 0xE8 / 255.0, green: 0x6F / 255.0, blue: 0xA8 / 255.0, alpha: 0.6)
+    static let check = rgb(0x8BD17C)
+    static let paperEdge = rgb(0xB9B2A6)
+    static let paperInk = rgb(0x9C958A)
     static let ribbon = rgb(0xF06A9B)
     static let ribbonKnot = rgb(0xC93D72)
     static let confetti: [CGColor] = [0xD97757, 0xF2C14E, 0x6FB7E8, 0x8BD17C, 0xE86FA8, 0xF4F1EA].map(rgb)
@@ -766,6 +776,107 @@ private func flagCells(_ shape: FlagShape) -> [(Int, Int)] {
     return cells
 }
 
+// MARK: Away: naps while you're gone, wakes up (and waves) when you're back (from @BlueCheeseburger's fork)
+
+/// k = 0 standing ... 1 curled up on the ground (legs folded under, arms tucked in).
+private func lieDown(_ p: inout Pose, _ k: CGFloat) {
+    guard k > 0 else { return }
+    p.legHipPivot = true
+    p.bodyDY += 22 * k
+    for i in 0..<4 { p.legLift[i] = 22 * k }
+    p.bodySY *= 1 - 0.1 * k
+    p.lArm.dx += 5 * k; p.rArm.dx -= 5 * k
+    p.lArm.dy += 10 * k; p.rArm.dy += 10 * k
+}
+
+/// Drowsy for a second (eyes droop, one slow blink), curls up, then sleeps, breathing slowly.
+private func sleepPose(_ t: Double) -> Pose {
+    var p = Pose()
+    let breath = CGFloat(sin(t * 2 * .pi / 3.0))
+    if t < 1.0 {
+        p.bodySY = 1 + 0.02 * breath
+        p.blink = CGFloat(lerp(1, 0.45, power2InOut(seg(t, 0.15, 0.85))))
+        if t > 0.5 && t < 0.66 { p.blink = 0.15 }
+        p.eyeDY = CGFloat(2 * seg(t, 0.15, 0.85))
+        return p
+    }
+    let k = CGFloat(power2InOut(seg(t, 1.0, 1.8)))
+    lieDown(&p, k)
+    p.blink = CGFloat(lerp(0.45, 0.15, Double(k)))
+    p.eyeDY = 2 + 2 * k
+    if t > 1.8 {
+        p.bodySY *= 1 + 0.025 * breath
+        p.lArm.dy -= 0.8 * breath; p.rArm.dy -= 0.8 * breath
+    }
+    return p
+}
+
+/// Waking up: a quick jolt; with news (a session finished while you were away) it also waves.
+let welcomeShort = 0.7, welcomeLong = 4.6
+
+private func welcomePose(_ t: Double, wave: Bool) -> Pose {
+    var p = Pose()
+    if t < 0.4 || !wave {
+        lieDown(&p, CGFloat(1 - power2Out(seg(t, 0, 0.18))))
+        p.gy = CGFloat(-10 * sin(.pi * seg(t, 0.1, 0.4)))
+        p.eyeDY = CGFloat(-2 * (1 - seg(t, 0.4, 0.7)))
+        return p
+    }
+    let settle = CGFloat(1 - power2InOut(seg(t, welcomeLong - 0.5, welcomeLong)))
+    let s = CGFloat(sin((t - 0.4) * 2 * .pi * 2.2))
+    p.eyes = .happy
+    p.rArmReach = 6 * settle
+    p.rArm.rot = (-58 + 24 * s) * settle
+    p.bodyRot = 1.5 * s * settle
+    return p
+}
+
+// MARK: Hot Mac: two hammer strikes, then the hammer goes down and out comes a fan
+
+let hotLoop = 4.8
+private struct HotPose { var pose: Pose; var holdingHammer: Bool; var fan: CGFloat; var hammerT: Double }
+
+private func hotPose(_ t: Double) -> HotPose {
+    let u = fmod(t, hotLoop)
+    var p = Pose()
+    p.eyes = .focused
+    p.rArmReach = 11
+    var fan: CGFloat = 0
+    if u < 2 * hammerPeriod {
+        let h = fmod(u, hammerPeriod), ang = hammerAngle(h)
+        p.rArm.rot = CGFloat(ang)
+        p.bodyRot = CGFloat((ang - 30) / 65 * 2.5); p.bodyDX = CGFloat((ang - 30) / 65 * 1.5)
+        if h >= hammerImpact { p.bodySY = 1 - 0.05 * CGFloat(1 - (h - hammerImpact) / (hammerPeriod - hammerImpact)) }
+        p.eyeDX = 3
+    } else if u < 4.3 {
+        let up = power2InOut(seg(u, 1.44, 1.7)), down = power2InOut(seg(u, 4.0, 4.3))
+        let flap = sin((u - 1.7) * 2 * .pi * 3.2) * seg(u, 1.6, 1.75) * (1 - seg(u, 3.95, 4.05))
+        p.rArm.rot = CGFloat(lerp(lerp(95, -22 + 16 * flap, up), 95, down))
+        p.bodyRot = CGFloat(2.5 * (1 - up) + 2.5 * down - up * (1 - down))
+        p.eyeDX = CGFloat(3 * up * (1 - down)); p.eyeDY = -1
+        fan = CGFloat(power2Out(seg(u, 1.55, 1.72)) * (1 - power3In(seg(u, 4.0, 4.15))))
+    } else {
+        p.rArm.rot = 95; p.bodyRot = 2.5; p.eyeDX = 3
+    }
+    for i in 0..<4 { p.legRot[i] = p.bodyRot * 0.8 }
+    // The wall only grows (and sparks only fly) while it's actually hammering.
+    let hammerT = floor(t / hotLoop) * 2 * hammerPeriod + min(u, 2 * hammerPeriod)
+    return HotPose(pose: p, holdingHammer: u < 2 * hammerPeriod || u >= 4.3, fan: fan, hammerT: hammerT)
+}
+
+// MARK: Compaction: smacks a messy stack of papers flat, three times
+
+let compactLength = 4.8
+private let sheetCount = 9
+private let smackTimes = [1.0, 1.8, 2.6]
+private let squashLevels: [Double] = [0, 0.42, 0.76, 1.0]
+private func stackHeight(_ lv: Double) -> Double { Double(sheetCount) * (lerp(3.2, 1.7, lv) + lerp(2.2, 0, lv)) }
+/// Arm angle at which the long arm's hand meets the top of the stack.
+private func smackAngle(_ lv: Double) -> Double {
+    let top = Double(G.ground) - stackHeight(lv)
+    return asin(max(-1, min(1, (top - 11 - 33) / 41))) * 180 / .pi
+}
+
 /// How far up the view reaches: zooms out for the flag so the pole fits in the 30 pt bar.
 private func viewTop(_ sc: Scene) -> CGFloat {
     guard sc.mood == .done else { return G.viewTop }
@@ -964,6 +1075,10 @@ enum Renderer {
             drawReaction(c, r, compact: compact)
             return
         }
+        if let ct = sc.compaction, sc.mood != .waiting {   // a fresh compaction: smack the stack
+            drawCompacting(c, fmod(ct, compactLength))
+            return
+        }
         if let lt = sc.remoteLink {
             var p = phoneUpPose(lt)
             p.gx = compact ? 0 : idleX
@@ -990,6 +1105,22 @@ enum Renderer {
             }
             if compact { p.gx = 0 }
             idleX = p.gx
+            if let at = sc.away {                   // you're away: curls up where it stood
+                let x = p.gx
+                p = sleepPose(at)
+                p.gx = x
+                drawMascot(c, p)
+                drawAwayZzz(c, at, x: x)
+                return
+            }
+            if let wt = sc.welcome {                // you're back: wakes with a jolt, waves if news
+                let x = p.gx
+                p = welcomePose(wt, wave: sc.wave)
+                p.gx = x
+                drawMascot(c, p)
+                if sc.wave { drawCheck(c, wt, x: x) }
+                return
+            }
             if let nt = sc.nap {
                 let x = p.gx
                 p = napPose(nt)
@@ -1048,6 +1179,8 @@ enum Renderer {
             let wt = sc.health == .tired ? t * 0.6 : t     // a tired mascot works slowly
             var p: Pose
             switch sc.tool {
+            case .build where sc.hot:
+                drawHotWorking(c, t, compact: compact)
             case .build:
                 if !compact { drawWall(c, wt) }
                 p = workingPose(wt)
@@ -1478,6 +1611,203 @@ enum Renderer {
                 let knot = (2...4).contains(col) && (1...3).contains(r)
                 c.setFillColor(knot ? C.ribbonKnot : C.ribbon)
                 c.fill(CGRect(x: 84 + CGFloat(col) * px, y: -9 + CGFloat(r) * px, width: px + 0.2, height: px + 0.2))
+            }
+        }
+    }
+
+    // MARK: Away (from @BlueCheeseburger's fork)
+
+    private static let zGlyph = ["####", "..#.", ".#..", "####"]
+    private static let checkGlyph = ["......#", ".....##", "#...##.", "##.##..", ".###...", "..#...."]
+
+    private static func fillGlyph(_ c: CGContext, _ rows: [String], x: CGFloat, y: CGFloat, px: CGFloat) {
+        var rects: [CGRect] = []
+        for (r, row) in rows.enumerated() {
+            for (i, ch) in row.enumerated() where ch == "#" {
+                rects.append(CGRect(x: x + CGFloat(i) * px, y: y + CGFloat(r) * px, width: px, height: px))
+            }
+        }
+        c.beginPath(); c.addRects(rects); c.fillPath()
+    }
+
+    /// A "Z" every 1.1 s once asleep, drifting up and to the right, growing and fading.
+    private static func drawAwayZzz(_ c: CGContext, _ t: Double, x: CGFloat) {
+        guard t >= 2.0 else { return }
+        let first = max(0, Int(ceil((t - 2.0 - 2.4) / 1.1))), last = Int((t - 2.0) / 1.1)
+        guard first <= last else { return }
+        for n in first...last {
+            let u = (t - 2.0 - Double(n) * 1.1) / 2.4
+            guard u >= 0 && u <= 1 else { continue }
+            c.setFillColor(C.paper.copy(alpha: CGFloat(min(1, u * 6) * (1 - u * u)))!)
+            fillGlyph(c, zGlyph, x: x + CGFloat(98 + 26 * u + 3 * sin(u * 7)), y: CGFloat(12 - 46 * u), px: CGFloat(2.2 + 1.8 * u))
+        }
+    }
+
+    /// Green check that pops up beside the waving hand: a session finished while you were away.
+    private static func drawCheck(_ c: CGContext, _ t: Double, x: CGFloat) {
+        let sc = CGFloat(power2Out(seg(t, 0.42, 0.58))) * CGFloat(1 - power2InOut(seg(t, welcomeLong - 0.6, welcomeLong - 0.2)))
+        guard sc > 0.01 else { return }
+        let bob = CGFloat(sin((t - 0.42) * 2 * .pi * 1.4)) * 2
+        let px: CGFloat = 3.4, w = 7 * px, h = 6 * px
+        c.saveGState()
+        c.translateBy(x: x + 114 + w / 2, y: -18 + bob + h / 2); c.scaleBy(x: sc, y: sc); c.translateBy(x: -w / 2, y: -h / 2)
+        c.setFillColor(C.check)
+        fillGlyph(c, checkGlyph, x: 0, y: 0, px: px)
+        c.restoreGState()
+    }
+
+    // MARK: Hot
+
+    private static func drawHotWorking(_ c: CGContext, _ t: Double, compact: Bool) {
+        let h = hotPose(t), u = fmod(t, hotLoop)
+        if !compact { drawWall(c, h.hammerT) }
+        if !h.holdingHammer { drawHammerOnGround(c) }
+        let eyeShift = h.pose.eyeDX
+        drawMascot(c, h.pose, prop: { c in
+            if h.holdingHammer { drawHammer(c) } else if h.fan > 0 { drawFan(c, scale: h.fan) }
+        }, bodyProp: { c in                       // flushed cheeks
+            c.setFillColor(C.cheek)
+            c.fill(CGRect(x: 18 + eyeShift, y: 25, width: 13, height: 4))
+            c.fill(CGRect(x: 74 + eyeShift, y: 25, width: 13, height: 4))
+        })
+        if u < 2 * hammerPeriod { drawSparks(c, u) }
+        drawHotSweat(c, u)
+    }
+
+    private static func drawHammerOnGround(_ c: CGContext) {
+        c.setFillColor(C.wood); c.fill(CGRect(x: 127, y: 81, width: 30, height: 5))
+        c.setFillColor(C.steel); c.fill(CGRect(x: 117, y: 63, width: 11, height: 23))
+        c.setFillColor(C.steelDark); c.fill(CGRect(x: 117, y: 63, width: 11, height: 5))
+    }
+
+    /// Round paper fan with pleats, held up from the hand (right-arm space); `scale` pops it in and out.
+    private static func drawFan(_ c: CGContext, scale: CGFloat) {
+        c.setFillColor(C.wood); c.fill(CGRect(x: 110, y: 8, width: 4, height: 18))
+        c.saveGState()
+        let cx: CGFloat = 112, cy: CGFloat = -2, r: CGFloat = 12, cell: CGFloat = 2
+        c.translateBy(x: cx, y: cy + 10); c.scaleBy(x: scale, y: scale); c.translateBy(x: -cx, y: -cy - 10)
+        var y = -r
+        while y < r {
+            let mid = y + cell / 2
+            let half = (sqrt(max(0, r * r - mid * mid)) / cell).rounded() * cell
+            var x = -half, i = 0
+            while x < half {
+                c.setFillColor(i % 2 == 0 ? C.paper : C.pole)
+                c.fill(CGRect(x: cx + x, y: cy + y, width: cell, height: cell))
+                x += cell; i += 1
+            }
+            y += cell
+        }
+        c.restoreGState()
+        c.setFillColor(C.clay)                    // the hand goes back over the handle
+        c.fill(CGRect(x: G.rArm.minX, y: G.rArm.minY, width: G.rArm.width + 11, height: G.rArm.height))
+    }
+
+    /// Drops fly off both sides of the head every 0.28 s, plus a few on each hammer strike.
+    private static func drawHotSweat(_ c: CGContext, _ u: Double) {
+        var drops: [(start: Double, left: Bool, seed: Int)] = []
+        var s = -1.0, k = 0
+        while s < hotLoop { drops.append((s, k % 2 == 0, k)); s += 0.28; k += 1 }
+        for impact in [hammerImpact, hammerImpact + hammerPeriod] {
+            for j in 0..<3 { drops.append((impact, j % 2 == 0, 100 + j + Int(impact * 10))) }
+        }
+        for d in drops {
+            let a = fmod(u - d.start, hotLoop)
+            guard a < 0.6 else { continue }
+            var r = LCG(d.seed)
+            let vx = (18 + 14 * r.next()) * (d.left ? -1 : 1), vy = -(24 + 14 * r.next())
+            let x = CGFloat((d.left ? 10.0 : 95.0) + vx * a), y = CGFloat(6 + vy * a + 150 * a * a)
+            c.setFillColor(C.sweat)
+            c.fill(CGRect(x: x + 1, y: y, width: 2, height: 2))
+            c.fill(CGRect(x: x, y: y + 2, width: 4, height: 4))
+            c.setFillColor(C.sweatShine)
+            c.fill(CGRect(x: x + 1, y: y + 2, width: 1, height: 2))
+        }
+    }
+
+    // MARK: Compaction (smack the stack)
+
+    private static func drawCompacting(_ c: CGContext, _ t: Double) {
+        var level = 0.0, lastSmack: Double?
+        for (i, ti) in smackTimes.enumerated() where t >= ti {
+            level = lerp(squashLevels[i], squashLevels[i + 1], power2Out(seg(t, ti, ti + 0.08))); lastSmack = ti
+        }
+        var squish = 1.0                          // a little extra give right after each smack
+        if let ls = lastSmack, t - ls < 0.25 { let a = (t - ls) / 0.25; squish = 1 - 0.12 * sin(a * .pi) * (1 - a) }
+        let fade = CGFloat(1 - seg(t, 4.35, 4.7))
+
+        // Messy sheets drop in, then get flatter and tidier with each smack.
+        let th = lerp(3.2, 1.7, level) * squish, gap = lerp(2.2, 0, level) * squish
+        var rng = LCG(7)
+        for i in 0..<sheetCount {
+            let jx = (rng.next() * 2 - 1) * 5 * (1 - level), jr = (rng.next() * 2 - 1) * 7 * (1 - level)
+            let d = 0.07 * Double(i), fall = 1 - power2Out(seg(t, d, d + 0.3))
+            let yb = Double(G.ground) - Double(i) * (th + gap) - 110 * fall
+            let r = CGRect(x: 115 + jx, y: yb - th, width: 38, height: th)
+            c.saveGState()
+            c.translateBy(x: r.midX, y: r.midY); c.rotate(by: rad(CGFloat(jr))); c.translateBy(x: -r.midX, y: -r.midY)
+            c.setFillColor(C.paper.copy(alpha: fade)!); c.fill(r)
+            c.setFillColor(C.paperEdge.copy(alpha: fade)!); c.fill(CGRect(x: r.minX, y: r.maxY - 0.7, width: r.width, height: 0.7))
+            if th > 2.2 {
+                c.setFillColor(C.paperInk.copy(alpha: fade)!); c.fill(CGRect(x: r.minX + 5, y: r.midY - 0.5, width: 22, height: 0.9))
+            }
+            c.restoreGState()
+        }
+
+        // A long right arm winds up and smacks the top of the stack.
+        var p = Pose()
+        let rest = -28.0, wind = -72.0
+        var rot = t < 0.4 ? 0 : t < 0.6 ? lerp(0, rest, power2InOut(seg(t, 0.4, 0.6))) : rest
+        for (i, ti) in smackTimes.enumerated() {
+            let a = t - (ti - 0.4)
+            guard a >= 0 && a < 0.8 else { continue }
+            let hit = smackAngle(squashLevels[i]), after = smackAngle(squashLevels[i + 1])
+            if a < 0.3 { rot = lerp(rest, wind, power2Out(a / 0.3)) }
+            else if a < 0.4 { rot = lerp(wind, hit, power3In((a - 0.3) / 0.1)) }
+            else if a < 0.48 { rot = lerp(hit, after, power2Out((a - 0.4) / 0.08)) }
+            else if a < 0.58 { rot = after }
+            else { rot = lerp(after, rest, power2InOut((a - 0.58) / 0.22)) }
+        }
+        if t >= 3.0 { rot = lerp(rest, 0, power2InOut(seg(t, 3.0, 3.3))) }
+        p.rArm.rot = CGFloat(rot)
+        p.rArmReach = CGFloat(30 * seg(t, 0.4, 0.6) * (1 - seg(t, 3.0, 3.3)))
+        p.bodyRot = CGFloat(max(-3, min(3, rot / 14)))
+        for i in 0..<4 { p.legRot[i] = p.bodyRot * 0.8 }
+        p.eyeDX = 3
+        if t >= 0.6 && t < 3.0 { p.eyes = .focused }
+        if t >= 3.0 && t < 4.4 { p.eyes = .happy }
+        let reach = p.rArmReach
+        drawMascot(c, p, prop: { c in             // keep the long arm joined to the body however far it swings
+            c.setFillColor(C.clay)
+            c.fill(CGRect(x: G.rArm.minX, y: G.rArm.minY, width: G.rArm.width + reach, height: G.rArm.height))
+        })
+
+        // Paper dust puffs out on each smack.
+        let top = Double(G.ground) - stackHeight(level) * squish
+        for (i, ti) in smackTimes.enumerated() {
+            let a = t - ti
+            guard a >= 0 && a < 0.4 else { continue }
+            var r = LCG(40 + i)
+            c.setFillColor(C.paper.copy(alpha: CGFloat(1 - a / 0.4))!)
+            for j in 0..<6 {
+                let left = j % 2 == 0
+                let vx = (22 + 30 * r.next()) * (left ? -1 : 1), vy = -(25 + 35 * r.next())
+                c.fill(CGRect(x: (left ? 115.0 : 153.0) + vx * a, y: top + vy * a + 220 * a * a, width: 2.5, height: 2.5))
+            }
+        }
+        // Neat at last: a band wraps the stack, and it sparkles.
+        if t >= 2.75 {
+            let w = 44 * CGFloat(power2Out(seg(t, 2.75, 2.9))), h = CGFloat(stackHeight(level) * squish)
+            c.setFillColor(C.gold.copy(alpha: fade)!)
+            c.fill(CGRect(x: 134 - w / 2, y: G.ground - h / 2 - 2.5, width: w, height: 5))
+        }
+        if t >= 2.85 && t < 3.9 {
+            c.setFillColor(C.gold)
+            for (i, (sx, sy)) in [(110.0, 58.0), (160.0, 62.0), (136.0, 50.0)].enumerated() {
+                let s = sin(seg(t, 2.85 + 0.15 * Double(i), 3.45 + 0.15 * Double(i)) * .pi) * 2.2
+                guard s > 0.2 else { continue }
+                c.fill(CGRect(x: sx - s / 2, y: sy - s * 2, width: s, height: s * 4))
+                c.fill(CGRect(x: sx - s * 2, y: sy - s / 2, width: s * 4, height: s))
             }
         }
     }
@@ -2146,7 +2476,7 @@ enum Renderer {
         title.draw(at: NSPoint(x: x, y: y))
         // While working, the subtitle sits after a fixed column (wide enough for the longest
         // spinner verb plus "..."), so it doesn't jump as the words and dots change.
-        let titleCol = sc.mood == .working ? workingTitleWidth : title.size().width
+        let titleCol = sc.mood == .working && !(sc.hot && sc.tool == .build) && sc.compaction == nil ? workingTitleWidth : title.size().width
         let subX = x + titleCol + 10
         sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])

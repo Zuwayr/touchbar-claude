@@ -10,6 +10,9 @@ struct SessionDetails: Equatable {
     var project = ""
     var branch = ""
     var runningAgents = 0     // subagents still running, background ones included
+    var lastCompact: Compaction?   // the latest time the conversation was compacted
+
+    struct Compaction: Equatable { var at: Date; var pre: Int?; var post: Int? }
 
     var modelName: String { Self.prettyModel(model) }
 
@@ -88,7 +91,13 @@ final class TranscriptReader {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
         noteAgents(obj, line, &c)
         if (obj["isSidechain"] as? Bool) == true { return }   // subagent traffic: not the main context
-        if obj["subtype"] as? String == "compact_boundary" { c.details.contextTokens = 0 }   // unknown until the next reply
+        if obj["subtype"] as? String == "compact_boundary" {
+            c.details.contextTokens = 0   // unknown until the next reply
+            let m = obj["compactMetadata"] as? [String: Any]
+            if let at = (obj["timestamp"] as? String).flatMap(iso.date) {
+                c.details.lastCompact = SessionDetails.Compaction(at: at, pre: m?["preTokens"] as? Int, post: m?["postTokens"] as? Int)
+            }
+        }
         guard obj["type"] as? String == "assistant", let msg = obj["message"] as? [String: Any],
               let model = msg["model"] as? String, model != "<synthetic>" else { return }   // synthetic: error notices, not replies
         let u = msg["usage"] as? [String: Any] ?? [:]

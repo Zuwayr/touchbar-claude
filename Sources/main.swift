@@ -121,6 +121,23 @@ final class StatusModel {
         return live.first { $0.id == p }
     }
     private var colors: [String: Int]?
+
+    // Away (from @BlueCheeseburger's fork): no keyboard or mouse for a while and the mascot curls up
+    // with zzz (only while Claude is idle). When you're back it wakes up, and waves with a check if a
+    // session finished while you were gone. Touch Bar taps count as being here. This is on top of
+    // the quiet-spell doze above, which needs no input at all to be silent for `napAfter`.
+    static var awayAfter: Double { (UserDefaults.standard.object(forKey: "awayMinutes") as? Double ?? 5) * 60 }
+    private var awaySince: Double?                          // wall clock: when you went quiet
+    private var awayStart = 0.0                             // CACurrentMediaTime when the curl-up began
+    private var lastTouch = 0.0                             // wall clock of the last Touch Bar touch
+    private var welcome: (start: Double, until: Double, finished: [Session])?
+    /// The Mac reports it's running warm or hotter (ProcessInfo thermal state "fair" and up).
+    private(set) var hot = false
+    private var compaction: (start: Double, sid: String, pre: Int?, post: Int?)?
+    private var celebrated = Set<String>()                  // compactions already played
+    private var lastCompactCheck = 0.0
+    private var awayPreview: (start: Double, welcome: Bool)?
+    private var awayShown = false                           // the curled-up mascot is on screen
     private static let colorDir = dir.deletingLastPathComponent().appendingPathComponent("colors")
 
     func tick() {
@@ -168,6 +185,10 @@ final class StatusModel {
             if now < p.until { m = p.mood } else { endPreview() }
         }
         setMood(m)
+        updatePresence(now)
+        checkCompactions(now)
+        hot = UserDefaults.standard.bool(forKey: "forceHot")
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.fair.rawValue
         let focus = focusSession.flatMap { f in live.contains { $0.id == f.id } ? f : nil }
         mainId = (focus ?? live.max { $0.updated < $1.updated } ?? focusSession)?.id
         assignColors()
@@ -273,6 +294,71 @@ final class StatusModel {
         napStart = CACurrentMediaTime()
     }
 
+    // MARK: Away, welcome back and compaction (from @BlueCheeseburger's fork)
+
+    /// The Touch Bar was touched: that counts as being here.
+    func noteTouch() { lastTouch = Date().timeIntervalSince1970 }
+
+    /// Seconds since the last key press, click, scroll or mouse move anywhere. macOS gives only the
+    /// time, never which key, and it needs no permission.
+    static func secondsSinceInput() -> Double {
+        let kinds: [CGEventType] = [.keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown,
+                                    .otherMouseDown, .leftMouseDragged, .scrollWheel]
+        return kinds.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? 0
+    }
+
+    private func updatePresence(_ now: Double) {
+        guard preview == nil else { return }
+        let wall = Date().timeIntervalSince1970
+        let quiet = min(Self.secondsSinceInput(), wall - lastTouch)
+        if quiet >= Self.awayAfter {
+            if awaySince == nil { awaySince = wall - quiet }
+            let showing = mood == .idle
+            if showing && !awayShown { awayStart = now }     // (re)start the curl-up
+            awayShown = showing
+        } else if let since = awaySince {
+            awaySince = nil
+            let wasShown = awayShown
+            awayShown = false
+            guard wasShown else { return }                   // only a napping mascot needs waking
+            wake()
+            let finished = sessions.filter { $0.state == "done" && $0.since >= since }
+            welcome = (now, now + (finished.isEmpty ? welcomeShort : welcomeLong), finished)
+        }
+    }
+
+    /// Looks for a fresh "compact_boundary" in recently active sessions' transcripts (once a second).
+    /// Claude writes it right after compacting, in the desktop app and in Terminal alike.
+    private func checkCompactions(_ now: Double) {
+        guard preview == nil, now - lastCompactCheck >= 1 else { return }
+        lastCompactCheck = now
+        let wall = Date()
+        for s in sessions where wall.timeIntervalSince1970 - s.updated < 3600 {
+            guard let path = Self.metaLines(s.id).first, !path.isEmpty,
+                  let lc = transcriptInfo(path)?.lastCompact else { continue }
+            let key = "\(s.id)@\(lc.at.timeIntervalSince1970)"
+            guard !celebrated.contains(key) else { continue }
+            celebrated.insert(key)
+            if wall.timeIntervalSince(lc.at) < 60 { compaction = (now, s.id, lc.pre, lc.post) }
+        }
+    }
+
+    /// Previews: curled up asleep, or waking up and waving with a check.
+    func previewAway(welcome: Bool) {
+        startPreview(.idle)
+        awayPreview = (CACurrentMediaTime(), welcome)
+    }
+
+    func previewCompaction() {
+        startPreview(.working)
+        compaction = (CACurrentMediaTime(), "", 168_000, 41_000)
+    }
+
+    static func minutes(_ s: Double) -> String {
+        let m = max(1, Int(max(0, s) / 60))
+        return m < 60 ? "\(m)m" : "\(m / 60)h \(m % 60)m"
+    }
+
     // MARK: 6 7
 
     /// "6 7!": the mascot does the six-seven hands when a session's context crosses 67%, or when
@@ -317,7 +403,7 @@ final class StatusModel {
     }
 
     func startPreview(_ m: Mood, warning: Warning? = nil) {
-        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil
+        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil; awayPreview = nil
         if m == .waiting { SoundFX.needsYou.play() }
         if m == .done { SoundFX.done.play() }
         preview = (m, warning, CACurrentMediaTime() + (m == .done ? 20 : 12))
@@ -328,7 +414,7 @@ final class StatusModel {
 
     private func endPreview() {
         preview = nil
-        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil
+        previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil; awayPreview = nil
         wake()
     }
 
@@ -1172,7 +1258,11 @@ final class StatusModel {
     var frameRate: Double {
         if preview != nil || petStart != nil || moment != nil || stretchOffer != nil { return 30 }
         if Me.enabled && (Me.busy || typingLevel() > 0) { return 24 }   // the coder reacting or typing along
+        let tnow = CACurrentMediaTime()
+        if compaction != nil || welcome.map({ tnow < $0.until }) == true { return 30 }
+        if awayShown { return tnow - awayStart < 3 ? 24 : 8 }     // curling up needs a smooth rate, sleeping doesn't
         if napStart != nil { return 8 }
+        if hot && !working.isEmpty { return 30 }
         let wall = Date().timeIntervalSince1970
         if wall - byeAt < 3 || events.values.contains(where: { wall - $0.at < $0.kind.duration + 0.5 }) { return 30 }
         if mood != .idle || !working.isEmpty || !waiting.isEmpty || !done.isEmpty { return 24 }
@@ -1281,6 +1371,52 @@ final class StatusModel {
         let previewingRemote = now < remotePreview
         s.remote = previewingRemote || (preview == nil && mainId.map(remoteIds.contains) == true)
         if ask != nil && s.mood == .waiting { return s }
+        let tnow = CACurrentMediaTime()
+        // A fresh compaction: smack the stack flat, whatever else it was doing (never over a question).
+        if let c = compaction, s.mood != .waiting {
+            let t = tnow - c.start
+            if t < compactLength {
+                s.compaction = t
+                if s.roaming { s.roaming = false; s.slideFrom = 0; s.buddies = buddies() }
+                s.still = false
+                if t < 2.6 {
+                    s.title = "Compacting..."
+                    s.subtitle = c.pre.map { "The conversation hit \(compactTokens($0)) tokens" } ?? "Making room in the conversation"
+                } else {
+                    s.title = "Compacted!"
+                    s.subtitle = "Made room in the conversation"
+                    if let pre = c.pre, let post = c.post { s.subtitle = "\(compactTokens(pre)) → \(compactTokens(post)) tokens" }
+                }
+                return s
+            }
+            compaction = nil
+        }
+        // Away: curled up with zzz. Back again: wakes with a jolt, and waves if something finished.
+        if s.mood == .idle, s.reaction == nil {
+            var awayT: Double?, wakeT: Double?, wave = false, sub = ""
+            if let p = awayPreview {
+                if p.welcome { wakeT = fmod(tnow - p.start, welcomeLong + 1.5); wave = true; sub = "Finished while you were away · 3m ago" }
+                else { awayT = tnow - p.start; sub = "Away for 12m · wake me if you need me" }
+            } else if awayShown, awaySince != nil {
+                awayT = tnow - awayStart
+                sub = "Away for \(Self.minutes(Date().timeIntervalSince1970 - (awaySince ?? 0))) · wake me if you need me"
+            } else if let w = welcome {
+                if tnow < w.until {
+                    wakeT = tnow - w.start
+                    let f = w.finished
+                    wave = !f.isEmpty
+                    sub = "Ready when you are"
+                    if f.count > 1 { sub = "\(f.count) sessions finished while you were away" }
+                    else if let one = f.first { sub = "Finished while you were away · \(Self.minutes(Date().timeIntervalSince1970 - one.since)) ago" }
+                } else { welcome = nil }
+            }
+            if awayT != nil || wakeT != nil {
+                s.away = awayT; s.welcome = wakeT; s.wave = wave
+                if !s.roaming { s.title = awayT != nil ? "Napping" : "Welcome back!"; s.subtitle = sub }
+                s.nap = nil
+                return s
+            }
+        }
         // Remote Control just came on: holds up the phone and waves for a moment.
         let linkStart = previewingRemote ? remotePreview - 12 : mainId.flatMap { remoteSince[$0] }
         if s.remote, s.mood != .waiting, let start = linkStart, now - start < Self.remoteLinkTime {
@@ -1406,6 +1542,12 @@ final class StatusModel {
             if var r = s.reaction {
                 if isPreview && r.kind == .streak { r.count = 3; s.reaction = r }
                 (s.title, s.subtitle) = Self.reactionText(r, tool: isPreview ? "Bash" : w.first?.tool ?? "")
+            } else if hot && !isPreview && [.build, .think, .terminal].contains(s.tool) {
+                // The Mac runs warm: the hammer gives way to a fan (a long command's coffee break stays).
+                s.tool = .build
+                s.hot = true
+                s.title = "Phew, it's hot"
+                s.subtitle = "Your Mac is running warm · " + sub
             }
             return s
         case .done:
@@ -1560,6 +1702,51 @@ enum SoundFX {
 
 // MARK: - Views
 
+/// The page button on the right of the bar. A plain view rather than an NSButton: a button's own
+/// touch tracking keeps a press-and-hold gesture from ever seeing the touch.
+final class NavButton: NSView {
+    var image: NSImage? { didSet { needsDisplay = true } }
+    var onTap: (() -> Void)?
+    var onHold: (() -> Void)?
+    private var swallowTap = false
+    private var lit = false { didSet { needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.allowedTouchTypes = .direct
+        addGestureRecognizer(tap)
+        let hold = NSPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        hold.allowedTouchTypes = .direct
+        hold.minimumPressDuration = 0.4
+        addGestureRecognizer(hold)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: lit ? 0.36 : 0.21, alpha: 1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        guard let img = image else { return }
+        img.draw(in: NSRect(x: (bounds.width - img.size.width) / 2, y: (bounds.height - img.size.height) / 2,
+                            width: img.size.width, height: img.size.height))
+    }
+
+    @objc private func tapped(_ g: NSClickGestureRecognizer) {
+        if swallowTap { swallowTap = false; return }   // the finger-up that ended a press and hold
+        lit = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in self?.lit = false }
+        onTap?()
+    }
+
+    @objc private func held(_ g: NSPressGestureRecognizer) {
+        guard g.state == .began else { return }
+        swallowTap = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
+        onHold?()
+    }
+}
+
 final class MascotView: NSView {
     let model: StatusModel
     let compact: Bool
@@ -1624,12 +1811,12 @@ final class MascotView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Room for a page, leaving space on the right for the page switcher (112). The 15"/16" Touch Bar
+    /// Room for a page, leaving space on the right for the page switcher (44). The 15"/16" Touch Bar
     /// has about 660 pt for apps, the 13" one (2008 px, not 2170) about 81 pt less.
     /// Override with `defaults write com.touchbarclaude.app pageWidth -float <pt>`.
     static let fullWidth: CGFloat = {
         if let w = UserDefaults.standard.object(forKey: "pageWidth") as? Double, w >= 300 { return CGFloat(w) }
-        return smallTouchBar ? 455 : 540
+        return smallTouchBar ? 565 : 645
     }()
 
     /// 13-inch MacBook Pros with a Touch Bar (2016-2022).
@@ -1645,6 +1832,7 @@ final class MascotView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: compact ? 46 : Self.fullWidth, height: 30) }
 
     @objc private func tapped(_ g: NSClickGestureRecognizer) {
+        model.noteTouch()                              // a touch counts as being here
         if swallowTap { swallowTap = false; return }   // the finger-up that ended a long press
         // The coder on the right has his own reactions, whatever Claude is doing.
         if onCoder(g.location(in: self)) { Me.tap(); return }
@@ -1658,6 +1846,7 @@ final class MascotView: NSView {
     private var strokeOnCoder = false
 
     @objc private func held(_ g: NSPressGestureRecognizer) {
+        if g.state == .began { model.noteTouch() }
         guard g.state == .began, !model.isPetted, !onCoder(g.location(in: self)) else { return }
         swallowTap = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
@@ -1681,6 +1870,7 @@ final class MascotView: NSView {
         let x = g.location(in: self).x
         switch g.state {
         case .began:
+            model.noteTouch()
             stroke = (x, 0, 0)
             swallowTap = true              // a stroke is not a tap
             strokeOnCoder = onCoder(g.location(in: self))
@@ -1739,15 +1929,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     let navId = NSTouchBarItem.Identifier("com.touchbarclaude.nav")
     var bar: NSTouchBar!
 
-    // Pages: the mascot (status), "/" (slash commands) and stats, switched from the right of the bar.
-    enum Page: Int { case status, commands, stats }
+    // Pages: the mascot (status), "/" (slash commands) and stats, cycled by one button on the right of the bar.
+    enum Page: Int, CaseIterable {
+        case status, commands, stats
+        var next: Page { Page(rawValue: (rawValue + 1) % Page.allCases.count)! }
+    }
     private(set) var page: Page = .status
     let pageHost = NSView()
     let commandsPage = CommandsPage(frame: .zero)
     let today = TodayStats()
     var statsView: StatsView!
-    var nav: NSSegmentedControl!
-    static let navWidth: CGFloat = 112
+    var nav: NavButton!
+    static let navWidth: CGFloat = 44
+    /// Press and hold the page button: all three pages laid over the page area, to pick from.
+    /// (Drawn in the page itself: an NSPopoverTouchBarItem never opens on this system-modal bar.)
+    let pagePicker = NSStackView()
+    var pickButtons: [NSButton] = []
+    private var pickerTimeout: DispatchWorkItem?
 
     /// Press Return after typing a command (off: it's typed and you press Return yourself).
     var runCommands: Bool {
@@ -2041,25 +2239,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                 v.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor),
             ])
         }
-        nav = NSSegmentedControl(labels: ["", "/", ""], trackingMode: .selectOne, target: self, action: #selector(navChanged(_:)))
-        nav.setImage(Self.menuIcon(), forSegment: 0)
-        if let chart = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "Stats") {
-            nav.setImage(chart, forSegment: 2)
-        } else {
-            nav.setLabel("Stats", forSegment: 2)
-        }
-        nav.font = .systemFont(ofSize: 17, weight: .semibold)
-        for i in 0..<3 { nav.setWidth((Self.navWidth - 8) / 3, forSegment: i) }
+        nav = NavButton(frame: NSRect(x: 0, y: 0, width: Self.navWidth, height: 30))
+        nav.translatesAutoresizingMaskIntoConstraints = false
         nav.widthAnchor.constraint(equalToConstant: Self.navWidth).isActive = true
+        nav.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        nav.onTap = { [weak self] in
+            guard let self else { return }
+            if !self.pagePicker.isHidden { self.hidePagePicker(); return }   // a tap closes the picker
+            self.setPage(self.page.next)
+        }
+        nav.onHold = { [weak self] in self?.showPagePicker() }
+
+        for (p, name) in zip(Page.allCases, ["Mascot", "Commands", "Stats"]) {
+            let b = NSButton(title: name, image: Self.navIcon(p, arrow: false), target: self, action: #selector(pagePicked(_:)))
+            b.tag = p.rawValue
+            b.imagePosition = .imageLeading
+            b.imageHugsTitle = true
+            pickButtons.append(b)
+            pagePicker.addArrangedSubview(b)
+        }
+        pagePicker.orientation = .horizontal
+        pagePicker.distribution = .fillEqually
+        pagePicker.spacing = 8
+        pagePicker.wantsLayer = true
+        pagePicker.layer?.backgroundColor = NSColor.black.cgColor   // hides the page underneath
+        pagePicker.isHidden = true
+        pagePicker.translatesAutoresizingMaskIntoConstraints = false
+        pageHost.addSubview(pagePicker)
+        NSLayoutConstraint.activate([
+            pagePicker.leadingAnchor.constraint(equalTo: pageHost.leadingAnchor),
+            pagePicker.trailingAnchor.constraint(equalTo: pageHost.trailingAnchor),
+            pagePicker.topAnchor.constraint(equalTo: pageHost.topAnchor),
+            pagePicker.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor),
+        ])
         setPage(.status)
     }
 
     func setPage(_ p: Page) {
         page = p
+        hidePagePicker()
         fullView.isHidden = p != .status
         commandsPage.isHidden = p != .commands
         statsView.isHidden = p != .stats
-        nav.selectedSegment = p.rawValue
+        // The button shows where a tap goes next.
+        nav.image = Self.navIcon(p.next)
+        nav.setAccessibilityLabel(["Show mascot", "Show slash commands", "Show stats"][p.next.rawValue])
         switch p {
         case .commands: loadCommands()
         case .stats: today.refresh(ifOlderThan: 5)
@@ -2067,8 +2291,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         }
     }
 
-    @objc private func navChanged(_ sender: NSSegmentedControl) {
-        setPage(Page(rawValue: sender.selectedSegment) ?? .status)
+    private func showPagePicker() {
+        for b in pickButtons { b.bezelColor = b.tag == page.rawValue ? NSColor(white: 0.42, alpha: 1) : nil }   // the page you're on
+        pagePicker.isHidden = false
+        // Left alone, it closes by itself.
+        pickerTimeout?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.hidePagePicker() }
+        pickerTimeout = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+    }
+
+    private func hidePagePicker() {
+        pickerTimeout?.cancel()
+        pagePicker.isHidden = true
+    }
+
+    @objc private func pagePicked(_ sender: NSButton) {
+        hidePagePicker()
+        setPage(Page(rawValue: sender.tag) ?? .status)
     }
 
     /// The commands for the session you'd be typing into (its app decides which built-ins apply).
@@ -2240,6 +2480,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             it.representedObject = w
         }
         previewMenu.addItem(withTitle: "Napping", action: #selector(previewNap), keyEquivalent: "").target = self
+        previewMenu.addItem(withTitle: "Away (curled up)", action: #selector(previewAway), keyEquivalent: "").target = self
+        previewMenu.addItem(withTitle: "Welcome back (waves)", action: #selector(previewWelcome), keyEquivalent: "").target = self
+        previewMenu.addItem(withTitle: "Compacted (smack the stack)", action: #selector(previewCompacted), keyEquivalent: "").target = self
         for (title, kind) in [("Stretch break", StatusModel.Moment.stretch), ("Morning yawn", .yawn)] {
             let it = previewMenu.addItem(withTitle: title, action: #selector(previewMoment(_:)), keyEquivalent: "")
             it.target = self
@@ -2473,6 +2716,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         model.previewNap()
     }
 
+    @objc private func previewAway() {
+        showStatus()
+        model.previewAway(welcome: false)
+    }
+
+    @objc private func previewWelcome() {
+        showStatus()
+        model.previewAway(welcome: true)
+    }
+
+    @objc private func previewCompacted() {
+        showStatus()
+        model.previewCompaction()
+    }
+
     @objc private func previewWarning(_ sender: NSMenuItem) {
         guard let w = sender.representedObject as? Warning else { return }
         showStatus()
@@ -2481,7 +2739,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     /// 22 pt tall with the 18 pt mascot centred (where it sat in the old 18 pt icon), so it has
     /// 2 pt of room to hop when a bubble pops out.
-    private static func menuIcon(hop: CGFloat = 0) -> NSImage {
+    /// The page switcher's icon for `page`, in the mascot's pixel style, with a small "›" after it.
+    private static func navIcon(_ page: Page, arrow: Bool = true) -> NSImage {
+        let px: CGFloat = 2, glyph = NSColor(white: 0.88, alpha: 1), dim = NSColor(white: 0.5, alpha: 1)
+        return NSImage(size: NSSize(width: arrow ? 34 : 22, height: 22), flipped: true) { _ in
+            func dot(_ x: CGFloat, _ y: CGFloat, _ c: NSColor) { c.setFill(); NSRect(x: x, y: y, width: px, height: px).fill() }
+            switch page {
+            case .status:
+                menuIcon().draw(in: NSRect(x: -2, y: 0, width: 26, height: 22))
+            case .commands:   // a stepped "/", 5 × 9 pixels
+                for (i, col) in [4, 4, 3, 3, 2, 1, 1, 0, 0].enumerated() { dot(6 + CGFloat(col) * px, 2 + CGFloat(i) * px, glyph) }
+            case .stats:      // three bars on a baseline
+                for (i, h) in [4, 9, 6].enumerated() {
+                    let x = 3 + CGFloat(i) * 3 * px
+                    for y in 0..<h { dot(x, 20 - CGFloat(y + 1) * px, glyph); dot(x + px, 20 - CGFloat(y + 1) * px, glyph) }
+                }
+            }
+            if arrow { for (dx, dy) in [(0, 0), (1, 1), (2, 2), (1, 3), (0, 4)] { dot(26 + CGFloat(dx) * px, 6 + CGFloat(dy) * px, dim) } }
+            return true
+        }
+    }
+
+    static func menuIcon(hop: CGFloat = 0) -> NSImage {
         let img = NSImage(size: NSSize(width: 26, height: 22), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
             Renderer.draw(c, bounds: NSRect(x: 0, y: 2 - hop, width: r.width, height: 18), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
@@ -2491,7 +2770,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 }
 
-// `TouchbarClaude --version` style CLI flags are not needed; just run the app.
+// `TouchbarClaude --write-icon out.png`: build.sh uses this to draw the app icon from the mascot,
+// so Finder and menu bar managers show him instead of a blank placeholder.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--write-icon" {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor(white: 0.13, alpha: 1).setFill()
+    NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185).fill()
+    AppDelegate.menuIcon().draw(in: NSRect(x: 160, y: 247, width: 704, height: 596))   // the icon's 26:22
+    NSGraphicsContext.current = nil
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
