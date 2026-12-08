@@ -2543,7 +2543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         }
     }
 
-    private static func menuIcon(hop: CGFloat = 0) -> NSImage {
+    static func menuIcon(hop: CGFloat = 0) -> NSImage {
         let img = NSImage(size: NSSize(width: 26, height: 22), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
             Renderer.draw(c, bounds: NSRect(x: 0, y: 2 - hop, width: r.width, height: 18), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
@@ -2553,7 +2553,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 }
 
-// `TouchbarClaude --version` style CLI flags are not needed; just run the app.
+// `TouchbarClaude --write-icon out.png`: build.sh uses this to draw the app icon from the mascot,
+// so Finder and menu bar managers show him instead of a blank placeholder.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--write-icon" {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor(white: 0.13, alpha: 1).setFill()
+    NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185).fill()
+    AppDelegate.menuIcon().draw(in: NSRect(x: 160, y: 247, width: 704, height: 596))   // the icon's 26:22
+    NSGraphicsContext.current = nil
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
