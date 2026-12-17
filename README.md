@@ -259,6 +259,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Do not disturb:** for 1 hour, 3 hours, until tomorrow morning, or until you turn it off. No sounds, and the bar doesn't pop up by itself. Handy for screen sharing and meetings.
 - **Follow the window you're in:** on by default. Switching to a window with a Claude session makes it the big mascot.
 - **Run slash commands right away:** presses Return after typing a command from the / page.
+- **Plan usage bars:** two thin bars along the Status page, 5-hour usage on the top edge and weekly on the bottom, coloured like the details view and dimmed when no status line has saved usage for 15 minutes (on by default; from nokzon's #19).
 - **Only while Claude is running:** on by default. The bar, the Control Strip mascot and this icon hide a few seconds after the Claude app and every Claude Code session have quit, and come back when one starts.
 - **Cancel stretch timer:** shown only while a timer runs.
 - **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question, the Stop button, 6 7 and the speech bubbles.

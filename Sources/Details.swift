@@ -271,6 +271,37 @@ struct Warning {
     }
 }
 
+/// Plan usage as two thin bars along the Status page: the 5-hour window on the top edge, the weekly
+/// one on the bottom edge, in the same colours as the details view. (From nokzon/touchbar-claude#19.)
+struct PlanBars {
+    static let staleAfter: Double = 15 * 60   // nothing saved for this long: the bars dim
+    static let height: CGFloat = 2
+
+    var fiveHour: Double?, week: Double?      // percent used; nil = unknown, or the window has reset
+    var stale = false
+
+    init?(_ u: AccountUsage?, now: Date = Date()) {
+        guard let u else { return nil }
+        fiveHour = u.fiveHour; week = u.week
+        stale = now.timeIntervalSince(u.at) > Self.staleAfter
+    }
+
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "planBars") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "planBars") }
+    }
+
+    func draw(_ c: CGContext, from x0: CGFloat, to maxX: CGFloat, bounds: CGRect) {
+        guard maxX > x0 else { return }
+        c.saveGState()
+        if stale { c.setAlpha(0.45) }
+        for (used, y) in [(fiveHour, bounds.minY), (week, bounds.maxY - Self.height)] {
+            DetailsRenderer.gauge(c, x: x0, y: y, pct: (used ?? 0) / 100, width: maxX - x0, height: Self.height)
+        }
+        c.restoreGState()
+    }
+}
+
 enum DetailsRenderer {
     private static let labelFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
     private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
@@ -352,8 +383,7 @@ enum DetailsRenderer {
         return m >= 60 ? "\(m / 60)h\(m % 60)m" : "\(m)m"
     }
 
-    static func gauge(_ c: CGContext, x: CGFloat, y: CGFloat, pct: Double, width w: CGFloat = 32) {
-        let h: CGFloat = 6
+    static func gauge(_ c: CGContext, x: CGFloat, y: CGFloat, pct: Double, width w: CGFloat = 32, height h: CGFloat = 6) {
         c.setFillColor(CGColor(gray: 1, alpha: 0.18))
         c.fill(CGRect(x: x, y: y, width: w, height: h))
         let p = min(1, max(0, pct))

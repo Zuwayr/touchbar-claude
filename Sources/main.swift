@@ -107,6 +107,9 @@ final class StatusModel {
     private var heardEvents: [String: Double] = [:]
     /// Previews of the new animations, cleared when the preview ends.
     private var previewTool: ToolKind?
+    /// Preview of the done mood's length (a quick or a long turn), and of a marathon turn.
+    private var previewTurn: Double?
+    private var marathonPreview = false
     private var previewReaction: (kind: ReactionKind, start: Double)?
     private var buddiesPreview: Double?
     /// The session the big mascot is about (a running one when there is one), and each session's colour.
@@ -403,6 +406,7 @@ final class StatusModel {
     }
 
     func startPreview(_ m: Mood, warning: Warning? = nil) {
+        previewTurn = nil; marathonPreview = false
         previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil; awayPreview = nil
         if m == .waiting { SoundFX.needsYou.play() }
         if m == .done { SoundFX.done.play() }
@@ -414,8 +418,21 @@ final class StatusModel {
 
     private func endPreview() {
         preview = nil
+        previewTurn = nil; marathonPreview = false
         previewTool = nil; previewReaction = nil; buddiesPreview = nil; controlsPreview = nil; awayPreview = nil
         wake()
+    }
+
+    /// The done mood after a quick turn (thumbs up) or a long one (trophy).
+    func previewDone(turn: Double) {
+        startPreview(.done)
+        previewTurn = turn
+    }
+
+    /// Building, a long way into a turn.
+    func previewMarathon() {
+        startPreview(.working)
+        marathonPreview = true
     }
 
     func previewTool(_ kind: ToolKind) {
@@ -845,6 +862,16 @@ final class StatusModel {
         case .idle: group = sessions
         }
         return (group.isEmpty ? sessions : group).max { $0.updated < $1.updated }
+    }
+
+    private var barsCache: (at: Double, bars: PlanBars?)?
+    /// Plan usage for the thin bars, re-read at most every 2 seconds.
+    func planBars() -> PlanBars? {
+        let now = CACurrentMediaTime()
+        if let c = barsCache, now - c.at < 2 { return c.bars }
+        let b = PlanBars(AccountUsage.latest())
+        barsCache = (now, b)
+        return b
     }
 
     func detailInfo() -> (SessionDetails?, Limits?) {
@@ -1519,19 +1546,23 @@ final class StatusModel {
             var sub: String
             // A command that's been running a while: time for a coffee.
             // Only while the command is still going: after it finishes Claude may write for a while.
+            let marathon = marathonPreview || (!isPreview && w.first.map { $0.workStart > 0 && now - $0.workStart > Scene.longTurn } == true)
             let longWait = !isPreview && w.first.map { $0.running && ToolKind.of($0.tool) == .terminal && now - $0.updated > 30 } == true
             if let s = w.first, !isPreview {
                 let what = longWait ? "Waiting on a long command" : Self.label(for: s.tool)
                 sub = "\(what) · \(Self.duration(now - s.workStart))"
                 if w.count > 1 { sub += " · \(w.count) sessions" }
+                if marathon { sub = "Still going · " + sub }
                 sub = tagged(sub)
             } else {
-                sub = "\(Self.sampleLabel(previewTool ?? .build)) · \(Self.duration(t))"
+                sub = "\(Self.sampleLabel(previewTool ?? .build)) · \(Self.duration(marathonPreview ? Scene.longTurn + t : t))"
+                if marathonPreview { sub = "Still going · " + sub }
             }
             // A new spinner verb every few seconds, starting somewhere different each prompt.
             let seed = Int(w.first?.workStart ?? 0) % SpinnerVerbs.all.count
             let verb = SpinnerVerbs.all[(seed + Int(t / 3.2) * 11) % SpinnerVerbs.all.count]  // 11 is coprime with the count, so every verb comes up
             var s = Scene(mood: .working, t: t, title: verb + dots, subtitle: sub)
+            s.marathon = marathon
             s.tool = previewTool ?? (isPreview ? .build : longWait ? .coffee : ToolKind.of(w.first?.tool ?? ""))
             if let p = previewReaction {
                 let rt = CACurrentMediaTime() - p.start
@@ -1552,11 +1583,18 @@ final class StatusModel {
             return s
         case .done:
             var sub = "All finished"
+            var turn = previewTurn ?? 0
             if let s = done.first(where: { $0.id == mainId }) ?? done.max(by: { $0.since < $1.since }), !isPreview, s.workStart > 0, s.since > s.workStart {
-                sub = "Finished in \(Self.duration(s.since - s.workStart))"
+                turn = s.since - s.workStart
+                sub = "Finished in \(Self.duration(turn))"
+            } else if turn > 0 {
+                sub = "Finished in \(Self.duration(turn))"
             }
             if !isPreview { sub = tagged(sub) }
-            return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
+            var scene = Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
+            scene.turn = turn
+            if scene.finish == .trophy { scene.title = "Victory!" }
+            return scene
         }
     }
 
@@ -1816,7 +1854,7 @@ final class MascotView: NSView {
     /// Override with `defaults write com.touchbarclaude.app pageWidth -float <pt>`.
     static let fullWidth: CGFloat = {
         if let w = UserDefaults.standard.object(forKey: "pageWidth") as? Double, w >= 300 { return CGFloat(w) }
-        return smallTouchBar ? 565 : 645
+        return smallTouchBar ? 616 : 645   // 13": 51 pt wider now that the ✕ is gone (nokzon#18); 621+ squeezes the page button
     }()
 
     /// 13-inch MacBook Pros with a Touch Bar (2016-2022).
@@ -1912,6 +1950,12 @@ final class MascotView: NSView {
         } else {
             picker = nil
             let scene = model.scene()
+            if !compact, !scene.roaming, PlanBars.enabled {
+                // Stop short of the buddies and the coder's corner, and where the Control Strip covers the bar.
+                let maxX = min(bounds.maxX, visibleRect.isEmpty ? bounds.maxX : visibleRect.maxX) - 4
+                    - Renderer.buddiesWidth(scene.buddies.count) - Renderer.rightReserve
+                model.planBars()?.draw(c, from: Renderer.textX(bounds), to: maxX, bounds: bounds)
+            }
             Renderer.draw(c, bounds: bounds, scene: scene, compact: compact)
             if !compact && model.offeringStretch { StretchPrompt.draw(c, bounds: bounds) }
             buttons = compact || scene.roaming ? [] : BarButton.layout(scene.buttons, in: bounds, rightInset: Renderer.buddiesWidth(scene.buddies.count) + Renderer.rightReserve)
@@ -1927,6 +1971,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     let trayId = NSTouchBarItem.Identifier("com.touchbarclaude.tray")
     let mainId = NSTouchBarItem.Identifier("com.touchbarclaude.main")
     let navId = NSTouchBarItem.Identifier("com.touchbarclaude.nav")
+    let noCloseId = NSTouchBarItem.Identifier("com.touchbarclaude.noclose")
     var bar: NSTouchBar!
 
     // Pages: the mascot (status), "/" (slash commands) and stats, cycled by one button on the right of the bar.
@@ -2051,6 +2096,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         bar.delegate = self
         // Flexible space pushes the page buttons to the far right, next to the Control Strip.
         bar.defaultItemIdentifiers = [mainId, .flexibleSpace, navId]
+        // Newer macOS shows the ✕ despite showCloseBox(false); an empty item in its place removes it
+        // (from nokzon/touchbar-claude#18).
+        bar.escapeKeyReplacementItemIdentifier = noCloseId
 
         let tray = NSCustomTouchBarItem(identifier: trayId)
         tray.view = trayView
@@ -2378,6 +2426,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier id: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
         let item = NSCustomTouchBarItem(identifier: id)
         switch id {
+        case noCloseId:
+            let empty = NSView()
+            empty.widthAnchor.constraint(equalToConstant: 1).isActive = true
+            item.view = empty
         case mainId: item.view = pageHost
         case navId: item.view = nav
         default: return nil
@@ -2460,6 +2512,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let run = menu.addItem(withTitle: "Run slash commands right away", action: #selector(toggleRun(_:)), keyEquivalent: "")
         run.target = self
         run.state = runCommands ? .on : .off
+        let bars = menu.addItem(withTitle: "Plan usage bars", action: #selector(toggleBars(_:)), keyEquivalent: "")
+        bars.target = self
+        bars.state = PlanBars.enabled ? .on : .off
         let only = menu.addItem(withTitle: "Only while Claude is running", action: #selector(toggleOnlyWithClaude(_:)), keyEquivalent: "")
         only.target = self
         only.state = onlyWithClaude ? .on : .off
@@ -2472,6 +2527,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             let it = previewMenu.addItem(withTitle: title, action: #selector(preview(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = m.rawValue
+        }
+        for (title, key) in [("Done, quick turn (thumbs up)", "thumbs"), ("Done, long turn (trophy)", "trophy"), ("Building, a long way in (sweat)", "marathon")] {
+            let it = previewMenu.addItem(withTitle: title, action: #selector(previewReacting(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = key
         }
         for (title, w) in [("Tired (context full)", Warning(health: .tired, text: "Context 85% full · try /compact", short: "context 85%")),
                            ("Stressed (limit)", Warning(health: .stressed, text: "5h limit 91% used · resets in 1h 20m", short: "5h limit 91%"))] {
@@ -2573,6 +2633,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     @objc private func toggleFollow(_ sender: NSMenuItem) {
         StatusModel.followsFocus.toggle()
         sender.state = StatusModel.followsFocus ? .on : .off
+    }
+
+    @objc private func toggleBars(_ sender: NSMenuItem) {
+        PlanBars.enabled.toggle()
+        sender.state = PlanBars.enabled ? .on : .off
     }
 
     @objc private func toggleRun(_ sender: NSMenuItem) {
@@ -2680,6 +2745,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case "denied": model.previewReaction(.denied)
         case "hello": model.previewReaction(.hello)
         case "bye": model.previewReaction(.bye)
+        case "thumbs": model.previewDone(turn: 6)
+        case "trophy": model.previewDone(turn: 14 * 60)
+        case "marathon": model.previewMarathon()
         case "nightcap": model.previewNightcap()
         case "remote": model.previewRemote()
         case "ask": model.previewControls(ask: true)
