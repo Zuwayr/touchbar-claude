@@ -104,6 +104,13 @@ struct Scene {
     var compaction: Double?          // seconds into the smack-the-stack animation; nil otherwise
     var remote = false               // Remote Control is on: a phone badge, and a phone in hand while idle
     var remoteLink: Double?          // seconds since Remote Control came on: holds the phone up and waves
+    var turn: Double = 0             // done: how long the turn took in seconds (0 = unknown)
+    var marathon = false             // working: this turn has been going for a long time
+
+    /// How a finished turn is celebrated: a quick one gets a thumbs-up, a marathon a trophy.
+    enum Finish { case flag, thumbs, trophy }
+    static let quickTurn: Double = 15, longTurn: Double = 10 * 60
+    var finish: Finish { turn <= 0 ? .flag : turn < Self.quickTurn ? .thumbs : turn >= Self.longTurn ? .trophy : .flag }
 }
 
 // MARK: - Geometry & palette
@@ -740,6 +747,34 @@ private func flagPose(_ tf: Double) -> Pose {
     return p
 }
 
+/// A quick turn: ^ ^ eyes, a little hop, then a nod now and then, thumb up.
+private func thumbsPose(_ t: Double) -> Pose {
+    var p = Pose()
+    p.eyes = .happy
+    p.rArmHidden = true
+    breathe(&p, t)
+    if t < 0.5 {
+        p.gy = -8 * CGFloat(sin(.pi * t / 0.5))
+    } else {
+        let n = fmod(t, 2.2)
+        if n < 0.3 { p.bodyDY = 2 * CGFloat(sin(.pi * n / 0.3)) }
+    }
+    return p
+}
+
+/// A long turn: after the stomp, the trophy held up, with a happy sway.
+private func trophyPose(_ tf: Double) -> Pose {
+    var p = Pose()
+    p.eyes = .happy
+    p.rArmHidden = true
+    let sway = CGFloat(1.5 * sin(tf * 3))
+    p.bodyDX = sway
+    p.legUpperDX = sway
+    p.lArm.dx = -11
+    p.lArm.dy = 10 + CGFloat(3 * sin(tf * 3 + 1))
+    return p
+}
+
 /// Flag cells for a pose as (column, row): column 0 is the pole, negative is left;
 /// row 0 is level with the top of the pole and rows grow downwards. Outlines traced from
 /// the reference clip (cells are ~0.4 of a leg wide, the flag ~11 cells across).
@@ -879,7 +914,7 @@ private func smackAngle(_ lv: Double) -> Double {
 
 /// How far up the view reaches: zooms out for the flag so the pole fits in the 30 pt bar.
 private func viewTop(_ sc: Scene) -> CGFloat {
-    guard sc.mood == .done else { return G.viewTop }
+    guard sc.mood == .done, sc.finish != .thumbs else { return G.viewTop }
     let celebrateTop: CGFloat = -80     // room for the reaching hand and the confetti
     if sc.t <= celebrateDuration { return celebrateTop }
     return CGFloat(lerp(Double(celebrateTop), -38, power2InOut(seg(sc.t - celebrateDuration, 0, 0.35))))
@@ -897,6 +932,12 @@ enum Renderer {
     /// Draws the scene into `bounds` of a flipped view.
     /// Room kept clear on the right of the Status page: the coder's corner, and the tree in winter.
     static var rightReserve: CGFloat { (Me.enabled ? Me.room + 2 : 0) + (isWinter ? treeRoom : 0) }
+
+    /// Where the status text starts, just right of the mascot's home.
+    static func textX(_ bounds: CGRect) -> CGFloat {
+        let s0 = bounds.height / G.viewUnits
+        return bounds.minX + 8 + 22 * s0 + 206 * s0 + 10
+    }
 
     static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool, snow: Bool = true) {
         let s0 = bounds.height / G.viewUnits
@@ -1242,15 +1283,21 @@ enum Renderer {
                 applyHealth(&p, sc.health, t)
                 drawMascot(c, p, prop: drawMug(t))
             }
-            if sc.health == .stressed { drawSweat(c, t, x: 0) }
+            if sc.health == .stressed || sc.marathon { drawSweat(c, t, x: 0) }   // a marathon turn: a bead of sweat
 
         case .done:
-            drawConfetti(c, t)      // behind the mascot
-            if t < celebrateDuration {
+            if sc.finish != .thumbs { drawConfetti(c, t) }     // behind the mascot
+            if sc.finish == .thumbs {
+                drawMascot(c, thumbsPose(t), bodyProp: { c in drawThumb(c, t) })
+            } else if t < celebrateDuration {
                 drawStompSprite(c, Int(t / stompFrame) % 8)
             } else {
                 let tf = t - celebrateDuration
-                drawMascot(c, flagPose(tf), bodyProp: { c in drawFlag(c, tf) })
+                if sc.finish == .trophy {
+                    drawMascot(c, trophyPose(tf), bodyProp: { c in drawTrophy(c, tf) })
+                } else {
+                    drawMascot(c, flagPose(tf), bodyProp: { c in drawFlag(c, tf) })
+                }
             }
         }
     }
@@ -1416,6 +1463,50 @@ enum Renderer {
             c.fill(CGRect(x: lower ? poleX : poleX + topShift, y: y, width: g, height: g + 0.3))
             y += g
         }
+    }
+
+    /// Drawn in body space: a fist on the body's right with the thumb up, and a twinkle or two.
+    private static func drawThumb(_ c: CGContext, _ t: Double) {
+        let rise = CGFloat(14 * (1 - power2Out(seg(t, 0, 0.35))))   // the hand comes up from below
+        c.setFillColor(C.clay)
+        c.fill(CGRect(x: 90, y: 26 + rise, width: 24, height: 22))     // fist
+        c.fill(CGRect(x: 98, y: 8 + rise, width: 10, height: 20))      // thumb
+        drawSparkle(c, x: 120, y: 6, size: 6, t: t, phase: 0)
+        drawSparkle(c, x: 112, y: -8, size: 4, t: t, phase: 1.7)
+    }
+
+    /// Drawn in body space: a raised hand holding up a little gold trophy.
+    private static func drawTrophy(_ c: CGContext, _ tf: Double) {
+        let gold = rgb(0xF2C14E), dark = rgb(0xC99A2E), shine = rgb(0xFFF3C4)
+        let cx: CGFloat = 101
+        let rise = CGFloat(18 * (1 - power2Out(seg(tf, 0, 0.35))))
+        c.saveGState()
+        c.translateBy(x: 0, y: rise + CGFloat(1.5 * sin(tf * 5)))
+        c.setFillColor(C.clay)
+        c.fill(CGRect(x: cx - 11, y: 14, width: 22, height: 18))        // hand
+        c.setFillColor(dark)
+        c.fill(CGRect(x: cx - 10, y: 10, width: 20, height: 4))         // base
+        c.fill(CGRect(x: cx - 3, y: 4, width: 6, height: 6))            // stem
+        c.fill(CGRect(x: cx - 19, y: -14, width: 5, height: 9))         // handles
+        c.fill(CGRect(x: cx + 14, y: -14, width: 5, height: 9))
+        c.setFillColor(gold)
+        for (i, w) in [CGFloat(28), 24, 20, 14].enumerated() {          // the cup, narrowing to the stem
+            c.fill(CGRect(x: cx - w / 2, y: -16 + CGFloat(i) * 5, width: w, height: 5.3))
+        }
+        c.setFillColor(shine)
+        c.fill(CGRect(x: cx - 10, y: -13, width: 3, height: 9))
+        c.restoreGState()
+        drawSparkle(c, x: cx + 22, y: -10, size: 6, t: tf, phase: 0)
+        drawSparkle(c, x: cx - 24, y: -22, size: 5, t: tf, phase: 1.3)
+    }
+
+    /// A four-point twinkle in white.
+    private static func drawSparkle(_ c: CGContext, x: CGFloat, y: CGFloat, size: CGFloat, t: Double, phase: Double) {
+        let k = CGFloat(abs(sin(t * 4 + phase))) * size
+        guard k > 1 else { return }
+        c.setFillColor(rgb(0xFFFFFF))
+        c.fill(CGRect(x: x - 1, y: y - k, width: 2, height: 2 * k))
+        c.fill(CGRect(x: x - k, y: y - 1, width: 2 * k, height: 2))
     }
 
     // MARK: World effects

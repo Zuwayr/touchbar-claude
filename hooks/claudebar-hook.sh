@@ -28,6 +28,23 @@ f="$dir/$sid"
 meta="$base/meta"
 events="$base/events"
 
+# Claude Code fires Stop when a turn ends, even while background work it started (shell commands,
+# subagents, monitors) is still running, and picks the session up again once that work finishes.
+# Stay "working" until nothing is left running, so "Done!" shows once, when everything is finished.
+# (From nokzon/touchbar-claude#16.)
+if [ "$state" = "done" ]; then
+  n=$(field background_tasks)
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    case "$(field "background_tasks.$i.status")" in
+      completed|failed|killed|stopped|cancelled|done) ;;
+      *) state=working; break ;;
+    esac
+    i=$((i + 1))
+  done
+fi
+
 # Sessions someone is sitting at; `claude -p` and SDK runs (sdk-*) get no hello or goodbye wave.
 interactive=1
 case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in cli|claude-vscode|claude-desktop) ;; *) interactive=0 ;; esac
