@@ -80,6 +80,17 @@ It also reacts when something happens:
 - **Remote Control on:** when the session has Remote Control turned on (`/remote-control`), he holds his phone up and waves, then keeps it in hand while he waits, glancing at it now and then. A little phone badge in the top-left corner shows it's on whatever he's doing. It's read from Claude Code's own session files in `~/.claude/sessions`, so there's nothing to set up.
 - **6 7!** when a session's context crosses 67%, or Claude finishes in exactly 1m 7s: both hands out, bobbing up and down, with a little 6 and 7 riding on them.
 
+#### Quick turns, long turns and background tasks
+
+How a turn ends depends on how long it took:
+
+- **Under 15 seconds:** a hop and a thumbs-up, with a couple of twinkles, instead of the flag.
+- **15 seconds to 10 minutes:** the stomp, confetti and flag.
+- **Over 10 minutes:** the stomp and confetti, then he holds up a little gold trophy. The title reads **Victory!**.
+- **A turn that's still running after 10 minutes:** a bead of sweat while he works, and "Still going" in front of the status line.
+
+If Claude ends its turn while a background shell command, subagent or monitor is still running, the bar stays on "working" and shows Done once, when the last one finishes. This needs the current hook: run `./install.sh` again after updating, or copy `hooks/claudebar-hook.sh` to `~/.claude/claudebar/`.
+
 #### Background subagents
 
 When Claude starts subagents in the background and ends its turn, the session keeps working until the last one reports back, in the subagent costume, instead of showing Done. Only the last 4 MB of a long transcript are read the first time, so even a huge session is quick to pick up.
@@ -262,7 +273,7 @@ Click the Touchbar Claude icon in the menu bar for:
 - **Plan usage bars:** two thin bars along the Status page, 5-hour usage on the top edge and weekly on the bottom, coloured like the details view and dimmed when no status line has saved usage for 15 minutes (on by default; from nokzon's #19).
 - **Only while Claude is running:** on by default. The bar, the Control Strip mascot and this icon hide a few seconds after the Claude app and every Claude Code session have quit, and come back when one starts.
 - **Cancel stretch timer:** shown only while a timer runs.
-- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, each tool costume, Committed!, Oops, Several sessions, the permission question, the Stop button, 6 7 and the speech bubbles.
+- **Preview animation:** plays any state without a session, for example Building, Needs you, Done + flag, Tired, Stressed, Napping, Stretch break, Morning yawn, the Stretch timer prompt, Done after a quick or a long turn, a long way into a turn, each tool costume, Committed!, Oops, Several sessions, the permission question, the Stop button, 6 7 and the speech bubbles.
 - **Quit Touchbar Claude**
 
 ### Speech bubbles
