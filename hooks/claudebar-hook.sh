@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Touchbar Claude hook: records what each Claude Code session is doing.
 # Usage (from Claude Code hooks): claudebar-hook.sh <state> [<event>]
 #   state: idle | working | waiting | done | end | interrupted (idle, but only if the session was working)
@@ -10,19 +10,52 @@
 # PermissionRequest, whose answer from the Touch Bar (Allow, Always, Deny) goes back on stdout.
 #
 # This runs before and after every tool call, so it is kept cheap: each value is parsed out of the
-# input only when it's needed, and the session's details (meta) are only refreshed when a session
-# starts, on each prompt, or when they're missing.
+# input only when it's needed, the common fields are read with shell string operations (no process
+# per field), and the session's details (meta) are only refreshed when a session starts, on each
+# prompt, or when they're missing.
 
 state="$1"
 event="$2"
 base="$HOME/.claude/claudebar"
 dir="$base/sessions"
-mkdir -p "$dir" 2>/dev/null
+[ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null
 
 input=$(cat)
+# Claude Code puts the common fields (session_id, transcript_path, cwd, hook_event_name, tool_name)
+# before the event's own data, so cfield looks for them in the start of the payload only. This keeps
+# the string matching cheap when tool_input / tool_response hold megabytes.
+head=${input:0:8192}
+
+# field KEY: the value of KEY (a dotted path reaches into objects), printed. Uses plutil: a process
+# per call, so only for what the common fields below don't cover.
 field() { printf '%s' "$input" | plutil -extract "$1" raw -o - - 2>/dev/null || true; }
-[ -n "$event" ] || event=$(field hook_event_name)
-sid=$(field session_id | tr -cd 'A-Za-z0-9_-')
+
+# (The string-matching approach is from nesidbod's "Faster hook" PR, nokzon/touchbar-claude#10.)
+# cfield KEY: sets $v to the string value of one of the common fields. Matches "KEY" followed by a
+# colon, so a string value that happens to read "KEY" is skipped. A value with escapes, or one not
+# found up front, goes through plutil. Sets a variable instead of printing, so no subshell.
+cfield() {
+  local rest=$head
+  while :; do
+    case $rest in *"\"$1\""*) ;; *) break ;; esac
+    rest=${rest#*\"$1\"}
+    v=$rest
+    while [ "${v:0:1}" = " " ]; do v=${v:1}; done
+    [ "${v:0:1}" = ":" ] || continue
+    v=${v:1}
+    while [ "${v:0:1}" = " " ]; do v=${v:1}; done
+    [ "${v:0:1}" = '"' ] || { v=""; return; }         # not a string (null, number...)
+    v=${v:1}
+    v=${v%%\"*}
+    case $v in *\\*) break ;; esac                    # escaped characters: let plutil decode
+    return
+  done
+  v=$(field "$1")
+}
+
+[ -n "$event" ] || { cfield hook_event_name; event=$v; }
+cfield session_id; sid=$v
+case $sid in "" | *[!A-Za-z0-9_-]*) sid=$(printf '%s' "$sid" | tr -cd 'A-Za-z0-9_-') ;; esac
 [ -z "$sid" ] && sid=default
 f="$dir/$sid"
 meta="$base/meta"
@@ -78,13 +111,16 @@ if [ "$event" = "PermissionRequest" ]; then
   case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in cli|claude-vscode|claude-desktop) ;; *) exit 0 ;; esac
   # A question for you (AskUserQuestion) or a plan to approve (ExitPlanMode) isn't a yes/no: "Allow"
   # from the bar would skip it unanswered. Leave those to Claude Code's own dialog.
-  case "$(field tool_name)" in AskUserQuestion|ExitPlanMode) exit 0 ;; esac
+  cfield tool_name
+  case "$v" in AskUserQuestion|ExitPlanMode) exit 0 ;; esac
   state=waiting
 fi
 
 tool=""
 case "$event" in
-  PreToolUse|PostToolUse|PostToolUseFailure|PermissionRequest) tool=$(field tool_name | tr -cd 'A-Za-z0-9_.-') ;;
+  PreToolUse|PostToolUse|PostToolUseFailure|PermissionRequest)
+    cfield tool_name; tool=$v
+    case $tool in *[!A-Za-z0-9_.-]*) tool=$(printf '%s' "$tool" | tr -cd 'A-Za-z0-9_.-') ;; esac ;;
   PreCompact) tool=Compact ;;                      # compacting the context: its own animation
 esac
 shown=$tool                                        # the tool as the app sees it
@@ -110,8 +146,8 @@ fi
 
 # The session's details, for the app: where its transcript is, what is hosting it, its project.
 if [ "$event" = "SessionStart" ] || [ "$event" = "UserPromptSubmit" ] || [ ! -f "$meta/$sid" ]; then
-  transcript=$(field transcript_path)
-  cwd=$(field cwd)
+  cfield transcript_path; transcript=$v
+  cfield cwd; cwd=$v
   if [ -n "$transcript" ]; then
     mkdir -p "$meta" 2>/dev/null
     # Lines 3-4: the app hosting this session (so tapping the bar can bring it forward).
