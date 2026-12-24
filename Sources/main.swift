@@ -97,6 +97,8 @@ final class StatusModel {
     var onPoll: (() -> Void)?
     /// Sessions whose process is still running.
     private var live: [Session] = []
+    /// What to call each running session when there are several (its title, branch or project).
+    private var names: [String: String] = [:]
     /// The latest reaction-worthy moment per session (from the hook's events folder), and the
     /// states and moments already heard, so each one plays its sound once.
     private var events: [String: (kind: ReactionKind, at: Double, count: Int)] = [:]
@@ -160,7 +162,8 @@ final class StatusModel {
         detectInterrupts(now)
         cleanUp(now)
         keepBusyForSubagents()
-        live = sessions.filter { Self.hostApp(of: $0.id) != nil }
+        live = sessions.filter { Self.hostApp(of: $0.id) != nil && !SessionNames.isSpare($0) }
+        names = live.count > 1 ? SessionNames.names(for: live.map(\.id)) : [:]
         // Remember the terminal of the session you used last, so "Tap to start Claude" opens that one
         // (with sessions in two terminals, not whichever happened to be checked last).
         if let newest = live.max(by: { $0.updated < $1.updated }),
@@ -1298,12 +1301,11 @@ final class StatusModel {
 
     // MARK: Text for the bar
 
-    /// With several sessions running, which one the big mascot is about: its project's name.
+    /// With several sessions running, which one the big mascot is about: the name Claude Code gives
+    /// it (what its terminal tab is called), else its branch or project.
     private var projectTag: String? {
-        guard live.count > 1, let id = mainId else { return nil }
-        let m = Self.metaLines(id)
-        let name = m.count > 4 && !m[4].isEmpty ? m[4] : (m.count > 1 ? (m[1] as NSString).lastPathComponent : "")
-        return name.isEmpty ? nil : name
+        guard live.count > 1, let id = mainId, let name = names[id], !name.isEmpty else { return nil }
+        return name.count > 28 ? name.prefix(27) + "…" : name
     }
 
     /// The session's latest numbers (context used, cost so far), refreshed with the warning check.
@@ -1537,7 +1539,8 @@ final class StatusModel {
                          slideFrom: prompting ? slideFrom : 0)
         case .waiting:
             let n = waiting.count
-            let ask = n > 1 ? "\(n) sessions need you" : "Claude is waiting on you"
+            var ask = n > 1 ? "\(n) sessions need you" : "Claude is waiting on you"
+            if n == 1, !isPreview, let w = waiting.first, now - w.since >= 15 { ask += " · \(SessionNames.waited(now - w.since))" }
             return Scene(mood: .waiting, t: t, title: "Needs you", subtitle: isPreview || n > 1 ? ask : tagged(ask))
         case .working:
             let dots = String(repeating: ".", count: Int(t * 2.5) % 4)
